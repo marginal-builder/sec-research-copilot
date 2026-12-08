@@ -158,6 +158,67 @@ def test_quantitative_offline_fallback_computes_margin_over_risk_chunk() -> None
         )
     )
     assert ans.abstained is False
-    assert "44,062,000,000" in ans.answer
+    assert "$44.06B (44,062,000,000 USD)" in ans.answer
     assert "computed gross_margin" in ans.answer
     assert trace.route_taken == "deterministic_offline"
+    chunk_ids = {c.chunk_id for cl in ans.claims for c in cl.citations}
+    assert "acc#XBRL#revenue" in chunk_ids
+    assert "acc#XBRL#gross_profit" in chunk_ids
+
+
+def test_openrouter_free_default_and_gemini_503_retry(monkeypatch) -> None:
+    import httpx
+
+    from sec_research_copilot.rag.synthesizer import MultiProviderSynthesizer
+
+    assert Settings(openrouter_api_key=None).openrouter_model == "openrouter/free"
+
+    calls: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict[str, object]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.request = httpx.Request("POST", "https://example.com")
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("err", request=self.request, response=self)  # type: ignore[arg-type]
+
+        def json(self) -> dict[str, object]:
+            return self._payload
+
+    async def fake_post(self, url: str, **kwargs: object) -> FakeResp:
+        calls.append(url)
+        if len(calls) == 1:
+            return FakeResp(503, {})
+        return FakeResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"answer":"$44.06B","claims":[],"abstained":false}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    synth = MultiProviderSynthesizer(Settings(gemini_api_key="test-key", groq_api_key=None))
+    ans, route, errs = asyncio.run(
+        synth.synthesize(
+            query="NVDA revenue?",
+            candidates=[],
+            fundamentals=[{"canonical_kpi": "revenue", "native_value": 100.0}],
+        )
+    )
+    assert route == "gemini"
+    assert len(calls) == 2
+    assert ans.answer == "$44.06B"
+    assert errs == {}

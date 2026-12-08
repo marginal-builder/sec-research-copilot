@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     cloudflare_account_id: str | None = None
     cloudflare_api_token: str | None = None
     openrouter_api_key: str | None = None
+    openrouter_model: str = "openrouter/free"
     tiingo_api_key: str | None = None
 
     aws_endpoint_url_s3: str | None = None
