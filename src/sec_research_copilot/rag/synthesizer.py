@@ -46,6 +46,7 @@ from sec_research_copilot.rag.retrieval import (
 from sec_research_copilot.rag.verifier import (
     claim_entailed_by_xbrl,
     extract_best_supporting_span,
+    is_xbrl_citation_id,
     verify_citation_answer,
 )
 from sec_research_copilot.transform.chunker import truncate_at_word_boundary
@@ -112,6 +113,18 @@ def _format_currency_human(value: float, currency: str) -> str:
     return f"{short} ({value:,.0f} {currency})"
 
 
+def _format_kpi_amount(row: dict[str, Any]) -> str:
+    """Format native currency amount plus FRED H.10 USD equivalent for foreign issuers."""
+    ccy = str(row.get("native_currency", "USD"))
+    native_str = _format_currency_human(float(row["native_value"]), ccy)
+    if ccy != "USD" and row.get("usd_value") is not None:
+        usd_str = _format_currency_human(float(row["usd_value"]), "USD")
+        fx_date = row.get("fx_rate_date") or row.get("period_end_date")
+        fx_suffix = f" @ {fx_date} spot" if fx_date else ""
+        return f"{native_str} [USD eq: {usd_str}{fx_suffix}]"
+    return native_str
+
+
 def _parse_filing_date(row: dict[str, Any]) -> date:
     raw = row.get("filed_at_utc") or row.get("period_end_date")
     if isinstance(raw, datetime):
@@ -172,9 +185,8 @@ def _compute_kpi_summary(
         p_end = parse_optional_date(row.get("period_end_date"))
         p_label = format_xbrl_period_label(p_start, p_end)
         p_phrase = format_xbrl_period_phrase(p_start, p_end)
-        ccy = str(row.get("native_currency", "USD"))
         val_str = (
-            _format_currency_human(float(row["native_value"]), ccy)
+            _format_kpi_amount(row)
             if row.get("native_value") is not None
             else str(row.get("native_value"))
         )
@@ -207,13 +219,12 @@ def _compute_kpi_summary(
 
     if rev_row is not None and rev_row.get("native_value") is not None:
         rev_val = float(rev_row["native_value"])
-        ccy = str(rev_row.get("native_currency", "USD"))
         rev_phrase = format_xbrl_period_phrase(
             rev_row.get("period_start_date"), rev_row.get("period_end_date")
         )
         stmt = (
             f"Revenue ({rev_phrase}, accn {rev_row.get('accession_number')}): "
-            f"{_format_currency_human(rev_val, ccy)}"
+            f"{_format_kpi_amount(rev_row)}"
         )
         notes.append(stmt)
         add_xbrl_claim("revenue", rev_row, stmt)
@@ -227,7 +238,7 @@ def _compute_kpi_summary(
             )
             gp_stmt = (
                 f"Gross profit ({gp_phrase}, accn {gp_row.get('accession_number')}): "
-                f"{_format_currency_human(gp_val, ccy)}; computed gross_margin: {gm:.2f}%"
+                f"{_format_kpi_amount(gp_row)}; computed gross_margin: {gm:.2f}%"
             )
             notes.append(gp_stmt)
             add_xbrl_claim("gross_profit", gp_row, gp_stmt)
@@ -241,7 +252,7 @@ def _compute_kpi_summary(
             )
             oi_stmt = (
                 f"Operating income ({oi_phrase}, accn {oi_row.get('accession_number')}): "
-                f"{_format_currency_human(oi_val, ccy)}; computed operating_margin: {om:.2f}%"
+                f"{_format_kpi_amount(oi_row)}; computed operating_margin: {om:.2f}%"
             )
             notes.append(oi_stmt)
             add_xbrl_claim("operating_income", oi_row, oi_stmt)
@@ -356,9 +367,10 @@ def hydrate_and_render_claims(
             else:
                 high_count += 1
 
-        # Only emit NEW/MODIFIED badges when backed by gold_risk_diffs changes.
+        # Only emit NEW/MODIFIED badges on prose claims backed by gold_risk_diffs.
+        has_prose_cit = any(not is_xbrl_citation_id(r.chunk_id) for r in refs)
         novelty = s_claim.novelty
-        if novelty in ("NEW", "MODIFIED") and not has_risk_diff_changes:
+        if novelty in ("NEW", "MODIFIED") and (not has_risk_diff_changes or not has_prose_cit):
             novelty = "UNSPECIFIED"
 
         candidate_claim = ClaimWithCitation(
@@ -389,6 +401,41 @@ def hydrate_and_render_claims(
             route_taken=route_taken,
             provider_errors=provider_errors,
         )
+
+    # Merge up to 2 distinct supporting spans when multiple claims share the same chunk_id.
+    spans_by_cid: dict[str, list[str]] = {}
+    for cl in hydrated_claims:
+        for ref in cl.citations:
+            if is_xbrl_citation_id(ref.chunk_id):
+                continue
+            bucket = spans_by_cid.setdefault(ref.chunk_id, [])
+            if len(bucket) < 2 and not any(
+                ref.quote_span in existing or existing in ref.quote_span
+                for existing in bucket
+            ):
+                bucket.append(ref.quote_span)
+
+    merged_span_by_cid = {
+        cid: f"{spans[0].rstrip('.')} ... {spans[1]}"
+        for cid, spans in spans_by_cid.items()
+        if len(spans) >= 2
+    }
+    if merged_span_by_cid:
+        hydrated_claims = [
+            cl.model_copy(
+                update={
+                    "citations": [
+                        ref.model_copy(
+                            update={"quote_span": merged_span_by_cid[ref.chunk_id]}
+                        )
+                        if ref.chunk_id in merged_span_by_cid
+                        else ref
+                        for ref in cl.citations
+                    ]
+                }
+            )
+            for cl in hydrated_claims
+        ]
 
     lines: list[str] = []
     for cl in hydrated_claims:

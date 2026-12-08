@@ -96,6 +96,9 @@ def _content_tokens(text: str) -> set[str]:
     }
 
 
+_ABBR_DOT_RE = re.compile(r"(?i)\b(U\.S|U\.K|Inc|Corp|Co|Ltd|No|e\.g|i\.e)\.")
+
+
 def extract_best_supporting_span(
     statement: str,
     chunk_text: str,
@@ -117,11 +120,13 @@ def extract_best_supporting_span(
     # Strip standalone inline page-number artifacts (e.g. "demand; 32 •purchasing")
     cleaned_body = re.sub(r"\s+\b\d{1,3}\s+(?=[•▪◦●])", " ", body)
     cleaned_body = re.sub(r"(?:^|\n)\s*\d{1,3}\s*(?=\n|$)", "\n", cleaned_body)
+    # Protect common abbreviations (U.S., Inc., e.g., etc.) from sentence splitting
+    protected_body = _ABBR_DOT_RE.sub(lambda m: m.group(0)[:-1] + "\x00", cleaned_body)
 
     raw_sentences = [
-        re.sub(r"^[•▪◦●\-\s]+", "", s).strip()
-        for s in re.split(r"(?<=[.!?])\s+|\n+|;\s*|\s*[•▪◦●]\s*", cleaned_body)
-        if len(re.sub(r"^[•▪◦●\-\s]+", "", s).strip()) >= 20
+        re.sub(r"^[•▪◦●\-\s]+", "", s).replace("\x00", ".").strip()
+        for s in re.split(r"(?<=[.!?])\s+|\n+|;\s*|\s*[•▪◦●]\s*", protected_body)
+        if len(re.sub(r"^[•▪◦●\-\s]+", "", s).replace("\x00", ".").strip()) >= 20
     ]
     if not raw_sentences:
         raw_sentences = [cleaned_body]

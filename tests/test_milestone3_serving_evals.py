@@ -515,3 +515,119 @@ def test_xbrl_period_duration_formatting_and_period_matching() -> None:
     assert "9M YTD ended 2025-10-26" in notes
     assert "gross_margin" not in notes
     assert len(claims) == 1
+
+
+def test_polish_xbrl_novelty_fx_usd_abbreviations_and_merged_spans() -> None:
+    from datetime import date
+
+    from sec_research_copilot.contracts.models import SynthesizedClaim
+    from sec_research_copilot.rag.calculator import DeterministicCalculator
+    from sec_research_copilot.rag.retrieval import RetrievalCandidate
+    from sec_research_copilot.rag.synthesizer import (
+        _compute_kpi_summary,
+        hydrate_and_render_claims,
+    )
+    from sec_research_copilot.rag.verifier import extract_best_supporting_span
+
+    # 1 & 2: Foreign XBRL (TWD + USD equivalent) and suppressed NEW badge on #XBRL#-only claim
+    calc = DeterministicCalculator()
+    notes, _, xclaims = _compute_kpi_summary(
+        [
+            {
+                "canonical_kpi": "revenue",
+                "native_value": 2894307700000.0,
+                "native_currency": "TWD",
+                "usd_value": 88200000000.0,
+                "fx_rate_date": "2024-12-31",
+                "period_start_date": "2024-01-01",
+                "period_end_date": "2024-12-31",
+                "filed_at_utc": "2025-04-17T12:00:00Z",
+                "accession_number": "0001193125-25-083423",
+                "form_type": "20-F",
+            }
+        ],
+        calc,
+    )
+    assert "2894.31B (2,894,307,700,000 TWD)" in notes
+    assert "USD eq: $88.20B (88,200,000,000 USD) @ 2024-12-31 spot" in notes
+    assert "USD eq: $88.20B" in xclaims[0].citations[0].quote_span
+
+    xbrl_ans = hydrate_and_render_claims(
+        synthesized_claims=[
+            SynthesizedClaim(
+                theme="Financial Performance",
+                statement="TSMC FY2024 revenue was 2894.31B TWD ($88.20B USD).",
+                materiality="HIGH",
+                novelty="NEW",
+                chunk_ids=["0001193125-25-083423#XBRL#revenue"],
+            )
+        ],
+        candidates=[],
+        xbrl_claims=xclaims,
+        has_risk_diff_changes=True,
+        gold_nums=[2894307700000.0, 88200000000.0],
+        calc_nums=[],
+        as_of_cutoff=None,
+        route_taken="gemini",
+        provider_errors={},
+    )
+    assert xbrl_ans.abstained is False
+    assert xbrl_ans.claims[0].novelty == "UNSPECIFIED"
+    assert "[NEW]" not in xbrl_ans.answer
+
+    # 3: Abbreviation-safe sentence splitting (U.S. does not truncate mid-clause)
+    us_chunk = (
+        "TSMC entered into CHIPS Act agreements with the U.S. government for Arizona fabs. "
+        "Other regulatory permits remain subject to review."
+    )
+    span, _, ok = extract_best_supporting_span(
+        "TSMC entered into CHIPS Act agreements with the U.S. government for Arizona fabs.",
+        us_chunk,
+    )
+    assert ok is True
+    assert "government for Arizona fabs" in span
+
+    # 4: Merged supporting spans when two distinct claims cite the same chunk_id
+    shared_cand = RetrievalCandidate(
+        chunk_id="0001193125-25-083423#RISK_FACTORS#0028",
+        cik="0001046179",
+        accession_number="0001193125-25-083423",
+        form_type="20-F",
+        filing_date=date(2025, 4, 17),
+        section_code="RISK_FACTORS",
+        content_md=(
+            "Earthquakes in Taiwan caused NT$3 billion and NT$5.3 billion in losses. "
+            "Industrial electricity tariff hikes of 25% and 14% increased fab operating costs."
+        ),
+    )
+    merged_ans = hydrate_and_render_claims(
+        synthesized_claims=[
+            SynthesizedClaim(
+                theme="Supply Chain",
+                statement="Earthquakes in Taiwan caused NT$3B and NT$5.3B in losses.",
+                materiality="HIGH",
+                novelty="UNSPECIFIED",
+                chunk_ids=["0001193125-25-083423#RISK_FACTORS#0028"],
+            ),
+            SynthesizedClaim(
+                theme="Supply Chain",
+                statement="Electricity tariff hikes of 25% and 14% raised fab operating costs.",
+                materiality="MEDIUM",
+                novelty="UNSPECIFIED",
+                chunk_ids=["0001193125-25-083423#RISK_FACTORS#0028"],
+            ),
+        ],
+        candidates=[shared_cand],
+        xbrl_claims=[],
+        has_risk_diff_changes=False,
+        gold_nums=[],
+        calc_nums=[],
+        as_of_cutoff=None,
+        route_taken="gemini",
+        provider_errors={},
+    )
+    assert len(merged_ans.claims) == 2
+    shared_quote = merged_ans.claims[0].citations[0].quote_span
+    assert " ... " in shared_quote
+    assert "Earthquakes" in shared_quote
+    assert "electricity tariff hikes" in shared_quote
