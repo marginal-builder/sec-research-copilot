@@ -25,7 +25,9 @@ async def probe_gates(settings: Settings, user_agent: str) -> dict[str, str]:
                 "https://data.sec.gov/submissions/CIK0001045810.json",
                 headers=build_edgar_headers(user_agent),
             )
-            results["edgar"] = f"OK ({r.status_code})"
+            results["edgar"] = (
+                f"OK ({r.status_code})" if r.status_code == 200 else f"FAIL ({r.status_code})"
+            )
         except httpx.HTTPError as exc:
             results["edgar"] = f"FAIL ({exc})"
 
