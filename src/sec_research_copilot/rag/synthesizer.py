@@ -39,6 +39,29 @@ PROMPT_VERSION = "v3-claim-first"
 GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash-preview")
 _MATERIALITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
+
+def format_section_label(form_type: str | None, section_code: str | None) -> str:
+    """Return form-exact SEC section label (e.g. 20-F Item 3.D vs 10-K Item 1A)."""
+    base_form = (form_type or "").replace("/A", "").strip().upper()
+    code = (section_code or "").strip().upper()
+    if code == "XBRL":
+        return "XBRL Fundamentals"
+    if base_form == "20-F":
+        if code == "RISK_FACTORS":
+            return "Item 3.D Risk Factors"
+        if code == "MDA":
+            return "Item 5 Operating & Financial Review"
+    if base_form == "10-Q":
+        if code == "RISK_FACTORS":
+            return "Item 1A Risk Factors"
+        if code == "MDA":
+            return "Item 2 MD&A"
+    if code == "RISK_FACTORS":
+        return "Item 1A Risk Factors"
+    if code == "MDA":
+        return "Item 7 MD&A"
+    return section_code or "Filing"
+
 _QUANT_KPI_RE = re.compile(
     r"(?i)\b(revenue|gross\s+margin|gross\s+profit|operating\s+income|operating\s+margin|"
     r"net\s+income|capex|cash\s+flow|free\s+cash\s+flow|r&d|eps|margin|sales)\b"
@@ -236,6 +259,7 @@ def hydrate_and_render_claims(
                         filing_date=cand.filing_date,
                         form_type=cand.form_type or "SEC",
                         section_code=cand.section_code,
+                        section_label=format_section_label(cand.form_type, cand.section_code),
                         citation_index=idx,
                         quote_span=truncate_at_word_boundary(best_span, max_chars=260),
                     )
@@ -247,7 +271,14 @@ def hydrate_and_render_claims(
                 idx = cit_index_by_id[cid]
                 seen_in_claim.add(cid)
                 markers.append(idx)
-                refs.append(xcit.model_copy(update={"citation_index": idx}))
+                refs.append(
+                    xcit.model_copy(
+                        update={
+                            "citation_index": idx,
+                            "section_label": format_section_label("XBRL", "XBRL"),
+                        }
+                    )
+                )
 
         if not refs:
             continue
@@ -331,6 +362,8 @@ class QueryTraceRecord(BaseModel):
     prompt_guard_degraded: bool = False
     cache_hit: bool = False
     abstained: bool = False
+    raw_claims_count: int = 0
+    verified_claims_count: int = 0
     latency_ms: float
     token_count: int = 0
 
@@ -338,7 +371,7 @@ class QueryTraceRecord(BaseModel):
 class MultiProviderSynthesizer:
     """Claim-First synthesis router (Gemini -> Groq -> OpenRouter/free -> offline)."""
 
-    def __init__(self, settings: Settings, *, timeout_seconds: float = 25.0) -> None:
+    def __init__(self, settings: Settings, *, timeout_seconds: float = 12.0) -> None:
         self._settings = settings
         self._timeout = timeout_seconds
 
@@ -431,7 +464,7 @@ class MultiProviderSynthesizer:
         calculator_notes: str = "",
         xbrl_claims: list[ClaimWithCitation] | None = None,
         as_of_cutoff: datetime | None = None,
-    ) -> tuple[CitationAnswer, str, dict[str, str]]:
+    ) -> tuple[CitationAnswer, str, dict[str, str], int]:
         """Run Claim-First synthesis + deterministic hydration or offline fallback."""
         payload, route, provider_errors = await self.synthesize_claims(
             query=query,
@@ -454,6 +487,7 @@ class MultiProviderSynthesizer:
                 ),
                 route,
                 provider_errors,
+                0,
             )
 
         has_diff_changes = bool(
@@ -485,7 +519,7 @@ class MultiProviderSynthesizer:
                 allowed_themes=allowed_themes,
                 enforce_entailment=True,
             )
-            return hydrated, route, provider_errors
+            return hydrated, route, provider_errors, len(payload.claims)
 
         # Deterministic offline fallback: build SynthesizedClaims from XBRL + top chunks.
         offline_synth: list[SynthesizedClaim] = []
@@ -536,6 +570,7 @@ class MultiProviderSynthesizer:
                 ),
                 "abstention_offline",
                 provider_errors,
+                0,
             )
 
         hydrated = hydrate_and_render_claims(
@@ -549,18 +584,19 @@ class MultiProviderSynthesizer:
             route_taken="deterministic_offline",
             provider_errors=provider_errors,
         )
-        return hydrated, "deterministic_offline", provider_errors
+        return hydrated, "deterministic_offline", provider_errors, len(offline_synth)
 
     async def _call_gemini_with_retry(
         self, system_prompt: str, user_prompt: str
     ) -> tuple[ClaimFirstPayload | None, str | None]:
-        last_err: str | None = None
+        model_errors: list[str] = []
         for model_id in GEMINI_MODELS:
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{model_id}:generateContent"
             )
             use_thinking_cfg = True
+            last_err: str | None = None
             for attempt, delay in enumerate((0.5, 1.5, 0.0)):
                 gen_cfg: dict[str, Any] = {
                     "temperature": 0,
@@ -568,7 +604,7 @@ class MultiProviderSynthesizer:
                     "responseJsonSchema": ClaimFirstPayload.model_json_schema(),
                 }
                 if use_thinking_cfg:
-                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                    gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
                 try:
                     async with httpx.AsyncClient(timeout=self._timeout) as client:
                         resp = await client.post(
@@ -600,7 +636,9 @@ class MultiProviderSynthesizer:
                 except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
                     last_err = f"{model_id}:{type(exc).__name__}"
                     break
-        return None, last_err
+            if last_err:
+                model_errors.append(last_err)
+        return None, "; ".join(model_errors) if model_errors else None
 
     async def _call_openai_compat(
         self,
@@ -749,7 +787,7 @@ async def run_grounded_pipeline(
     calc = DeterministicCalculator()
     calc_notes, latest_fundamentals, xbrl_claims = _compute_kpi_summary(fundamentals, calc)
 
-    answer, route, provider_errors = await synthesizer.synthesize(
+    answer, route, provider_errors, raw_claims_cnt = await synthesizer.synthesize(
         query=query,
         candidates=candidates,
         fundamentals=latest_fundamentals or fundamentals,
@@ -785,5 +823,7 @@ async def run_grounded_pipeline(
         reranker_skipped=reranker_skipped,
         prompt_guard_degraded=decision.prompt_guard_degraded,
         abstained=answer.abstained,
+        raw_claims_count=raw_claims_cnt,
+        verified_claims_count=len(answer.claims),
         latency_ms=elapsed,
     )

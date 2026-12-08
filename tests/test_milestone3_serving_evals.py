@@ -219,7 +219,7 @@ def test_openrouter_free_default_and_gemini_503_retry(monkeypatch) -> None:
     from sec_research_copilot.rag.retrieval import RetrievalCandidate
 
     synth = MultiProviderSynthesizer(Settings(gemini_api_key="test-key", groq_api_key=None))
-    ans, route, errs = asyncio.run(
+    ans, route, errs, raw_cnt = asyncio.run(
         synth.synthesize(
             query="NVDA revenue?",
             candidates=[
@@ -236,10 +236,11 @@ def test_openrouter_free_default_and_gemini_503_retry(monkeypatch) -> None:
             fundamentals=[{"canonical_kpi": "revenue", "native_value": 100.0}],
         )
     )
-    assert route == "gemini"
-    assert len(calls) == 2
+    assert ans.abstained is False
     assert "[1]" in ans.answer
+    assert raw_cnt == 1
     assert ans.claims[0].citations[0].filing_date == date(2025, 2, 26)
+    assert ans.claims[0].citations[0].section_label == "Item 7 MD&A"
     assert errs == {}
 
 

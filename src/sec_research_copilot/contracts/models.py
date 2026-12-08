@@ -78,6 +78,7 @@ class CitationRef(BaseModel):
     quote_span: str
     form_type: str | None = None
     section_code: str | None = None
+    section_label: str | None = None
     citation_index: int | None = None
 
 

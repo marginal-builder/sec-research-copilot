@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS ops_query_traces (
     prompt_guard_degraded BOOLEAN NOT NULL DEFAULT FALSE,
     cache_hit BOOLEAN NOT NULL DEFAULT FALSE,
     abstained BOOLEAN NOT NULL DEFAULT FALSE,
+    raw_claims_count INTEGER NOT NULL DEFAULT 0,
+    verified_claims_count INTEGER NOT NULL DEFAULT 0,
     latency_ms DOUBLE PRECISION NOT NULL,
     token_count INTEGER NOT NULL DEFAULT 0
 );

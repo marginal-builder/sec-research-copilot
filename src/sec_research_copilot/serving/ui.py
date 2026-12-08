@@ -111,10 +111,16 @@ def render_index_html() -> str:
       return div.innerHTML;
     }
 
-    function sectionLabel(code) {
-      if (code === "RISK_FACTORS") return "Item 1A / 3.D Risk Factors";
-      if (code === "MDA") return "MD&A";
+    function sectionLabel(formType, code) {
+      const f = (formType || "").replace("/A", "").toUpperCase();
       if (code === "XBRL") return "XBRL Fundamentals";
+      if (f === "20-F") {
+        if (code === "RISK_FACTORS") return "Item 3.D Risk Factors";
+        if (code === "MDA") return "Item 5 Operating & Financial Review";
+      }
+      if (f === "10-Q" && code === "MDA") return "Item 2 MD&A";
+      if (code === "RISK_FACTORS") return "Item 1A Risk Factors";
+      if (code === "MDA") return "Item 7 MD&A";
       return code || "Filing";
     }
 
@@ -228,10 +234,11 @@ def render_index_html() -> str:
               ordered.forEach((c, i) => {
                 const idx = c.citation_index || (i + 1);
                 const formLabel = c.form_type ? ("Form " + c.form_type) : "Filing";
+                const secText = c.section_label || sectionLabel(c.form_type, c.section_code);
                 drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
                   "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
                   " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
-                  escapeHtml(sectionLabel(c.section_code)) +
+                  escapeHtml(secText) +
                   " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
                   escapeHtml(c.chunk_id) + "</span></div>" +
                   "<div>" + escapeHtml(c.quote_span) + "</div></div>";
