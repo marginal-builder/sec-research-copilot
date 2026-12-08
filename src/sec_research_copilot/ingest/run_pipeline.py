@@ -480,15 +480,31 @@ async def run_milestone1_pipeline(
                         forms = recent.get("form", [])
                         acc_dts = recent.get("acceptanceDateTime", [])
                         prim_docs = recent.get("primaryDocument", [])
-                        target_forms = {f for f in issuer.forms if f in ("10-K", "10-Q", "20-F")}
-                        processed = 0
-                        for acc, frm, acc_dt, pdoc in zip(
-                            accs, forms, acc_dts, prim_docs, strict=False
-                        ):
-                            if processed >= max_filings_per_issuer:
-                                break
-                            if frm not in target_forms or not pdoc or not acc_dt:
-                                continue
+                        annual_forms = {"10-K", "20-F"}
+                        quarterly_forms = {"10-Q"}
+
+                        # Always select latest annual filing(s) plus subsequent 10-Qs.
+                        annual_indices = [
+                            idx
+                            for idx, (frm, pdoc, acc_dt) in enumerate(
+                                zip(forms, prim_docs, acc_dts, strict=False)
+                            )
+                            if frm in annual_forms and frm in issuer.forms and pdoc and acc_dt
+                        ][:1]
+                        quarterly_indices = [
+                            idx
+                            for idx, (frm, pdoc, acc_dt) in enumerate(
+                                zip(forms, prim_docs, acc_dts, strict=False)
+                            )
+                            if frm in quarterly_forms and frm in issuer.forms and pdoc and acc_dt
+                        ][: max(1, max_filings_per_issuer - len(annual_indices))]
+
+                        selected_indices = sorted(set(annual_indices + quarterly_indices))
+                        for idx in selected_indices:
+                            acc = accs[idx]
+                            frm = forms[idx]
+                            acc_dt = acc_dts[idx]
+                            pdoc = prim_docs[idx]
                             acc_nodash = str(acc).replace("-", "")
                             doc_url = (
                                 f"https://www.sec.gov/Archives/edgar/data/"
@@ -514,7 +530,6 @@ async def run_milestone1_pipeline(
                             )
                             chunk_count += res["chunks"]
                             embedded_count += res["embedded"]
-                            processed += 1
 
                 for rec in bronze.manifest:
                     cur.execute(

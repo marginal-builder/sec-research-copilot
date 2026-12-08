@@ -1,7 +1,8 @@
-"""PIT-filtered hybrid retrieval (halfvec + tsvector RRF) and Cloudflare reranker."""
+"""PIT-filtered hybrid retrieval, query decomposition, and Cloudflare reranker."""
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date, datetime
 from typing import Any
@@ -18,6 +19,7 @@ class RetrievalCandidate(BaseModel):
     chunk_id: str
     cik: str
     accession_number: str
+    form_type: str = ""
     filing_date: date
     section_code: str
     content_md: str
@@ -30,6 +32,33 @@ class RetrievalResult(BaseModel):
 
     chunks: list[RetrievalCandidate]
     reranker_skipped: bool = False
+
+
+def decompose_query(query: str) -> list[str]:
+    """Deterministically decompose multi-facet SEC queries into focused sub-queries."""
+    q = query.strip()
+    if not q:
+        return []
+    sub_queries = [q]
+    lower = q.lower()
+    if any(t in lower for t in ("supply", "foundry", "packaging", "concentration", "capacity")):
+        sub_queries.append(
+            "foundry manufacturing packaging supplier concentration purchase obligations"
+        )
+    if any(t in lower for t in ("geopolit", "export", "china", "tariff", "sanction", "taiwan")):
+        sub_queries.append(
+            "export controls tariffs sanctions China Taiwan geopolitical restrictions"
+        )
+    if any(t in lower for t in ("revenue", "margin", "charge", "impact", "inventory", "risk")):
+        sub_queries.append("MD&A revenue gross margin inventory write-down purchase commitments")
+    # Deduplicate preserving order, cap at 3 sub-queries for latency/quota discipline.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for sq in sub_queries:
+        if sq not in seen:
+            seen.add(sq)
+            unique.append(sq)
+    return unique[:3]
 
 
 def reciprocal_rank_fusion(
@@ -81,7 +110,7 @@ class CloudflareReranker:
         query: str,
         candidates: list[RetrievalCandidate],
         *,
-        top_k: int = 6,
+        top_k: int = 8,
     ) -> RetrievalResult:
         """Rerank up to 20 RRF candidates; degrade to RRF top-K on quota/timeout."""
         if not candidates:
@@ -137,34 +166,27 @@ async def hybrid_search_postgres(
     prefer_section: str | None = None,
     reranker: CloudflareReranker | None = None,
     candidate_limit: int = 40,
-    top_k: int = 6,
+    top_k: int = 8,
 ) -> RetrievalResult:
     """Execute PIT-filtered dense + sparse search in Neon Postgres and fuse via RRF."""
     vec_literal = "[" + ",".join(f"{x:.8f}" for x in query_embedding) + "]"
     cik_filter = "AND cik = %s" if cik else ""
     dense_params: list[object] = [as_of_cutoff]
-    sparse_params: list[object] = [query_text, as_of_cutoff]
     if cik:
         dense_params.append(cik.zfill(10))
-        sparse_params.append(cik.zfill(10))
     dense_params.extend([vec_literal, candidate_limit])
-    sparse_params.append(candidate_limit)
 
     dense_sql = f"""
-        SELECT chunk_id, cik, accession_number, filing_date, section_code, content_md
+        SELECT chunk_id, cik, accession_number, form_type, filing_date, section_code, content_md
         FROM gold_filing_chunks
         WHERE filed_at_utc <= %s {cik_filter}
         ORDER BY embedding <=> %s::halfvec
         LIMIT %s
     """
-    sparse_sql = f"""
-        SELECT chunk_id, cik, accession_number, filing_date, section_code, content_md
-        FROM gold_filing_chunks, plainto_tsquery('english', %s) q
-        WHERE filed_at_utc <= %s {cik_filter}
-          AND fts_vector @@ q
-        ORDER BY ts_rank_cd(fts_vector, q) DESC
-        LIMIT %s
-    """
+
+    sub_queries = decompose_query(query_text)
+    by_id: dict[str, RetrievalCandidate] = {}
+    all_sparse_ids: list[str] = []
 
     async with pool.connection() as conn:
         async with conn.transaction():
@@ -172,25 +194,51 @@ async def hybrid_search_postgres(
                 await cur.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
                 await cur.execute(dense_sql, tuple(dense_params))
                 dense_rows = await cur.fetchall()
-                await cur.execute(sparse_sql, tuple(sparse_params))
-                sparse_rows = await cur.fetchall()
+                for row in dense_rows:
+                    cid = str(row["chunk_id"])
+                    by_id[cid] = RetrievalCandidate(
+                        chunk_id=cid,
+                        cik=str(row["cik"]).strip(),
+                        accession_number=str(row["accession_number"]),
+                        form_type=str(row["form_type"]),
+                        filing_date=row["filing_date"],
+                        section_code=str(row["section_code"]),
+                        content_md=str(row["content_md"]),
+                    )
 
-    by_id: dict[str, RetrievalCandidate] = {}
-    for row in [*dense_rows, *sparse_rows]:
-        cid = str(row["chunk_id"])
-        if cid not in by_id:
-            by_id[cid] = RetrievalCandidate(
-                chunk_id=cid,
-                cik=str(row["cik"]).strip(),
-                accession_number=str(row["accession_number"]),
-                filing_date=row["filing_date"],
-                section_code=str(row["section_code"]),
-                content_md=str(row["content_md"]),
-            )
+                for sq in sub_queries:
+                    terms = " OR ".join(re.findall(r"[A-Za-z0-9]{3,}", sq)[:8]) or sq
+                    sparse_params: list[object] = [terms, as_of_cutoff]
+                    if cik:
+                        sparse_params.append(cik.zfill(10))
+                    sparse_params.append(candidate_limit // len(sub_queries) + 5)
+                    sparse_sql = f"""
+                        SELECT chunk_id, cik, accession_number, form_type, filing_date,
+                               section_code, content_md
+                        FROM gold_filing_chunks, websearch_to_tsquery('english', %s) q
+                        WHERE filed_at_utc <= %s {cik_filter}
+                          AND fts_vector @@ q
+                        ORDER BY ts_rank_cd(fts_vector, q) DESC
+                        LIMIT %s
+                    """
+                    await cur.execute(sparse_sql, tuple(sparse_params))
+                    for row in await cur.fetchall():
+                        cid = str(row["chunk_id"])
+                        all_sparse_ids.append(cid)
+                        if cid not in by_id:
+                            by_id[cid] = RetrievalCandidate(
+                                chunk_id=cid,
+                                cik=str(row["cik"]).strip(),
+                                accession_number=str(row["accession_number"]),
+                                form_type=str(row["form_type"]),
+                                filing_date=row["filing_date"],
+                                section_code=str(row["section_code"]),
+                                content_md=str(row["content_md"]),
+                            )
 
     fused = reciprocal_rank_fusion(
         [str(r["chunk_id"]) for r in dense_rows],
-        [str(r["chunk_id"]) for r in sparse_rows],
+        all_sparse_ids,
         section_by_id={cid: cand.section_code for cid, cand in by_id.items()},
         prefer_section=prefer_section,
     )
@@ -210,39 +258,59 @@ async def fts_only_search_postgres(
     as_of_cutoff: datetime,
     cik: str | None = None,
     prefer_section: str | None = None,
-    top_k: int = 6,
+    top_k: int = 8,
 ) -> RetrievalResult:
-    """Degraded PIT-filtered FTS-only search when query embedding hits quota."""
+    """Degraded PIT-filtered multi-query FTS search when query embedding hits quota."""
     cik_filter = "AND cik = %s" if cik else ""
-    params: list[object] = [query_text, as_of_cutoff]
-    if cik:
-        params.append(cik.zfill(10))
-    params.append(top_k * 3)
+    sub_queries = decompose_query(query_text)
+    by_id: dict[str, RetrievalCandidate] = {}
+    ranked_lists: list[list[str]] = []
 
-    sparse_sql = f"""
-        SELECT chunk_id, cik, accession_number, filing_date, section_code, content_md
-        FROM gold_filing_chunks, plainto_tsquery('english', %s) q
-        WHERE filed_at_utc <= %s {cik_filter}
-          AND fts_vector @@ q
-        ORDER BY ts_rank_cd(fts_vector, q) DESC
-        LIMIT %s
-    """
     async with pool.connection() as conn:
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(sparse_sql, tuple(params))
-            rows = await cur.fetchall()
+            for sq in sub_queries:
+                terms = " OR ".join(re.findall(r"[A-Za-z0-9]{3,}", sq)[:8]) or sq
+                params: list[object] = [terms, as_of_cutoff]
+                if cik:
+                    params.append(cik.zfill(10))
+                params.append(top_k * 2)
+                sparse_sql = f"""
+                    SELECT chunk_id, cik, accession_number, form_type, filing_date,
+                           section_code, content_md
+                    FROM gold_filing_chunks, websearch_to_tsquery('english', %s) q
+                    WHERE filed_at_utc <= %s {cik_filter}
+                      AND fts_vector @@ q
+                    ORDER BY ts_rank_cd(fts_vector, q) DESC
+                    LIMIT %s
+                """
+                await cur.execute(sparse_sql, tuple(params))
+                sq_ids: list[str] = []
+                for row in await cur.fetchall():
+                    cid = str(row["chunk_id"])
+                    sq_ids.append(cid)
+                    if cid not in by_id:
+                        by_id[cid] = RetrievalCandidate(
+                            chunk_id=cid,
+                            cik=str(row["cik"]).strip(),
+                            accession_number=str(row["accession_number"]),
+                            form_type=str(row["form_type"]),
+                            filing_date=row["filing_date"],
+                            section_code=str(row["section_code"]),
+                            content_md=str(row["content_md"]),
+                        )
+                ranked_lists.append(sq_ids)
 
-    candidates = [
-        RetrievalCandidate(
-            chunk_id=str(row["chunk_id"]),
-            cik=str(row["cik"]).strip(),
-            accession_number=str(row["accession_number"]),
-            filing_date=row["filing_date"],
-            section_code=str(row["section_code"]),
-            content_md=str(row["content_md"]),
-        )
-        for row in rows
-    ]
+    scores: dict[str, float] = {}
+    for ids in ranked_lists:
+        for rank, cid in enumerate(ids, start=1):
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (60 + rank)
     if prefer_section:
-        candidates.sort(key=lambda c: 0 if c.section_code == prefer_section else 1)
-    return RetrievalResult(chunks=candidates[:top_k], reranker_skipped=True)
+        for cid, cand in by_id.items():
+            if cand.section_code == prefer_section:
+                scores[cid] = scores.get(cid, 0.0) + 0.015
+
+    ordered_ids = [cid for cid, _ in sorted(scores.items(), key=lambda x: x[1], reverse=True)]
+    return RetrievalResult(
+        chunks=[by_id[cid] for cid in ordered_ids[:top_k]],
+        reranker_skipped=True,
+    )

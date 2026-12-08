@@ -1,4 +1,4 @@
-"""Zero-build thin Web UI with POST fetch()+ReadableStream SSE and XSS-safe rendering."""
+"""Zero-build thin Web UI with Claim-First proportional rendering and deduplicated drawer."""
 
 from __future__ import annotations
 
@@ -14,22 +14,50 @@ def render_index_html() -> str:
   <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
   <style>
     body {
-      font-family: system-ui, sans-serif;
-      max-width: 880px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 900px;
       margin: 2rem auto;
       padding: 0 1rem;
-      color: #111;
+      color: #111827;
+      line-height: 1.55;
     }
-    .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+    .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 1.15rem; margin-top: 1rem; }
     .row { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
-    input, select, textarea, button { padding: 0.5rem; font-size: 0.95rem; }
+    input, select, textarea, button {
+      padding: 0.55rem 0.65rem; font-size: 0.95rem;
+      border-radius: 6px; border: 1px solid #d1d5db;
+    }
+    button { background: #111827; color: #fff; border: none; cursor: pointer; }
+    button:disabled { background: #9ca3af; cursor: not-allowed; }
     #query-input { width: 100%; box-sizing: border-box; resize: vertical; }
     .pill {
-      display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
-      background: #eef2ff; color: #3730a3; font-size: 0.8rem; margin-bottom: 0.5rem;
+      display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
+      background: #eef2ff; color: #3730a3; font-size: 0.78rem; font-weight: 600;
+      margin-bottom: 0.75rem;
     }
-    pre { white-space: pre-wrap; background: #f7f7f7; padding: 0.75rem; border-radius: 6px; }
-    .muted { color: #555; font-size: 0.85rem; }
+    .badge {
+      display: inline-block; padding: 0.08rem 0.4rem; border-radius: 4px;
+      font-size: 0.72rem; font-weight: 700; margin-right: 0.35rem;
+    }
+    .badge-high { background: #fee2e2; color: #991b1b; }
+    .badge-new { background: #dcfce7; color: #166534; }
+    .badge-mod { background: #fef3c7; color: #92400e; }
+    .theme-group { margin-bottom: 0.9rem; }
+    .theme-title { font-size: 0.98rem; font-weight: 700; margin: 0 0 0.35rem 0; color: #1f2937; }
+    .claim-list { margin: 0; padding-left: 1.25rem; }
+    .claim-list li { margin-bottom: 0.45rem; }
+    .cit-link {
+      color: #2563eb; text-decoration: none; font-weight: 600; font-size: 0.85rem;
+      margin-left: 0.2rem;
+    }
+    .cit-link:hover { text-decoration: underline; }
+    .cit-item { margin-bottom: 0.75rem; padding-bottom: 0.5rem; border-bottom: 1px solid #f3f4f6; }
+    .cit-meta { font-weight: 600; font-size: 0.9rem; color: #1f2937; }
+    .cit-id {
+      font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.75rem;
+      color: #6b7280; background: #f3f4f6; padding: 0.1rem 0.35rem; border-radius: 4px;
+    }
+    .muted { color: #6b7280; font-size: 0.85rem; }
   </style>
 </head>
 <body>
@@ -50,15 +78,13 @@ def render_index_html() -> str:
         ></textarea>
       </div>
       <div class="row">
-        <input id="ticker-input" type="text" placeholder="Ticker (e.g. NVDA, TSM)" size="14" />
+        <input id="ticker-input" type="text" placeholder="Ticker (e.g. NVDA, TSM)" size="16" />
         <input id="as-of-input" type="date" aria-label="As-Of Cutoff Date" />
-      </div>
-      <div class="row">
         <input
           id="tiingo-token"
           type="password"
           placeholder="Optional BYO Tiingo Token (session only)"
-          size="34"
+          size="32"
         />
         <button type="submit">Run Grounded Query (SSE)</button>
       </div>
@@ -67,11 +93,11 @@ def render_index_html() -> str:
     <section class="card" aria-live="polite">
       <h2>Grounded Answer</h2>
       <div id="answer-box" class="muted">Submit a query above.</div>
-      <details id="citation-drawer" style="margin-top:0.75rem;">
+      <details id="citation-drawer" style="margin-top:0.85rem;">
         <summary>Citation Drawer</summary>
-        <ul id="citation-list"></ul>
+        <div id="citation-list" style="margin-top:0.65rem;"></div>
       </details>
-      <div style="margin-top:0.75rem;">
+      <div style="margin-top:0.85rem;">
         <button id="flag-btn" type="button" disabled>Flag Answer for HITL Review</button>
         <span id="flag-status" class="muted"></span>
       </div>
@@ -81,8 +107,15 @@ def render_index_html() -> str:
   <script>
     function escapeHtml(text) {
       const div = document.createElement("div");
-      div.textContent = text;
+      div.textContent = text == null ? "" : String(text);
       return div.innerHTML;
+    }
+
+    function sectionLabel(code) {
+      if (code === "RISK_FACTORS") return "Item 1A / 3.D Risk Factors";
+      if (code === "MDA") return "MD&A";
+      if (code === "XBRL") return "XBRL Fundamentals";
+      return code || "Filing";
     }
 
     let lastQuery = "";
@@ -114,6 +147,7 @@ def render_index_html() -> str:
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let currentEvent = "message";
 
       while (true) {
         const { value, done } = await reader.read();
@@ -121,7 +155,6 @@ def render_index_html() -> str:
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\\n");
         buffer = lines.pop() || "";
-        let currentEvent = "message";
         for (const line of lines) {
           if (line.startsWith("event: ")) {
             currentEvent = line.slice(7).trim();
@@ -133,7 +166,7 @@ def render_index_html() -> str:
             const parsed = JSON.parse(raw);
             if (currentEvent === "verification_failed") {
               const fallback = "Insufficient grounded evidence in filed documents.";
-              answerBox.innerHTML = "<pre>" + escapeHtml(parsed.answer || fallback) + "</pre>";
+              answerBox.innerHTML = "<p>" + escapeHtml(parsed.answer || fallback) + "</p>";
               citList.innerHTML = "";
               flagBtn.disabled = false;
             } else if (parsed.answer) {
@@ -144,16 +177,66 @@ def render_index_html() -> str:
                 ? " (" + Object.entries(parsed.provider_errors)
                     .map(([k, v]) => k + ":" + v).join(", ") + ")"
                 : "";
-              answerBox.innerHTML =
-                "<div class='pill'>Synthesizer: " + escapeHtml(route + errs) + "</div>" +
-                "<pre>" + escapeHtml(parsed.answer) + "</pre>";
-              (parsed.claims || []).forEach((claim) => {
-                (claim.citations || []).forEach((c) => {
-                  const li = document.createElement("li");
-                  li.textContent = c.chunk_id + " (" + c.filing_date + "): " + c.quote_span;
-                  citList.appendChild(li);
-                });
+
+              let html = "<div class='pill'>Synthesizer: " + escapeHtml(route + errs) + "</div>";
+              const claims = parsed.claims || [];
+              if (claims.length > 0 && !parsed.abstained) {
+                const byTheme = new Map();
+                for (const cl of claims) {
+                  const th = cl.theme || "Key Findings";
+                  if (!byTheme.has(th)) byTheme.set(th, []);
+                  byTheme.get(th).push(cl);
+                }
+                for (const [theme, items] of byTheme.entries()) {
+                  html += "<div class='theme-group'><div class='theme-title'>" +
+                    escapeHtml(theme) + "</div><ul class='claim-list'>";
+                  for (const cl of items) {
+                    let badges = "";
+                    if (cl.materiality === "HIGH") {
+                      badges += "<span class='badge badge-high'>HIGH</span>";
+                    }
+                    if (cl.novelty === "NEW") {
+                      badges += "<span class='badge badge-new'>NEW</span>";
+                    } else if (cl.novelty === "MODIFIED") {
+                      badges += "<span class='badge badge-mod'>MODIFIED</span>";
+                    }
+                    const markers = (cl.citation_markers || []).map((m) =>
+                      "<a class='cit-link' href='#cit-" + m +
+                      "' onclick=\\"document.getElementById('citation-drawer').open=true\\">[" +
+                      m + "]</a>"
+                    ).join("");
+                    html += "<li>" + badges + escapeHtml(cl.statement) + markers + "</li>";
+                  }
+                  html += "</ul></div>";
+                }
+              } else {
+                html += "<p>" + escapeHtml(parsed.answer) + "</p>";
+              }
+              answerBox.innerHTML = html;
+
+              // Deduplicated numbered Citation Drawer
+              const dedup = new Map();
+              for (const cl of claims) {
+                for (const c of (cl.citations || [])) {
+                  if (!dedup.has(c.chunk_id)) dedup.set(c.chunk_id, c);
+                }
+              }
+              const ordered = Array.from(dedup.values()).sort(
+                (a, b) => (a.citation_index || 999) - (b.citation_index || 999)
+              );
+              let drawerHtml = "";
+              ordered.forEach((c, i) => {
+                const idx = c.citation_index || (i + 1);
+                const formLabel = c.form_type ? ("Form " + c.form_type) : "Filing";
+                drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
+                  "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
+                  " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
+                  escapeHtml(sectionLabel(c.section_code)) +
+                  " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
+                  escapeHtml(c.chunk_id) + "</span></div>" +
+                  "<div>" + escapeHtml(c.quote_span) + "</div></div>";
               });
+              citList.innerHTML = drawerHtml;
               flagBtn.disabled = false;
             } else if (parsed.detail) {
               answerBox.textContent = "Error: " + parsed.detail;

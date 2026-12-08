@@ -200,7 +200,11 @@ def test_openrouter_free_default_and_gemini_503_retry(monkeypatch) -> None:
                         "content": {
                             "parts": [
                                 {
-                                    "text": '{"answer":"$44.06B","claims":[],"abstained":false}'
+                                    "text": (
+                                        '{"claims":[{"theme":"Revenue","statement":"Revenue was '
+                                        '$100.","materiality":"HIGH","novelty":"UNSPECIFIED",'
+                                        '"chunk_ids":["acc1#MDA#0001"]}],"abstention_reason":null}'
+                                    )
                                 }
                             ]
                         }
@@ -210,15 +214,86 @@ def test_openrouter_free_default_and_gemini_503_retry(monkeypatch) -> None:
         )
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    from datetime import date
+
+    from sec_research_copilot.rag.retrieval import RetrievalCandidate
+
     synth = MultiProviderSynthesizer(Settings(gemini_api_key="test-key", groq_api_key=None))
     ans, route, errs = asyncio.run(
         synth.synthesize(
             query="NVDA revenue?",
-            candidates=[],
+            candidates=[
+                RetrievalCandidate(
+                    chunk_id="acc1#MDA#0001",
+                    cik="0001045810",
+                    accession_number="acc1",
+                    form_type="10-K",
+                    filing_date=date(2025, 2, 26),
+                    section_code="MDA",
+                    content_md="Revenue was $100.",
+                )
+            ],
             fundamentals=[{"canonical_kpi": "revenue", "native_value": 100.0}],
         )
     )
     assert route == "gemini"
     assert len(calls) == 2
-    assert ans.answer == "$44.06B"
+    assert "[1]" in ans.answer
+    assert ans.claims[0].citations[0].filing_date == date(2025, 2, 26)
     assert errs == {}
+
+
+def test_query_decomposition_and_claim_first_hydration_dedup() -> None:
+    from datetime import date
+
+    from sec_research_copilot.contracts.models import SynthesizedClaim
+    from sec_research_copilot.rag.retrieval import RetrievalCandidate, decompose_query
+    from sec_research_copilot.rag.synthesizer import hydrate_and_render_claims
+
+    sub_qs = decompose_query("What were NVDA supply-chain and geopolitical risks?")
+    assert len(sub_qs) == 3
+
+    cands = [
+        RetrievalCandidate(
+            chunk_id="0001628280-26-025362#RISK_FACTORS#0001",
+            cik="0001046179",
+            accession_number="0001628280-26-025362",
+            form_type="20-F",
+            filing_date=date(2026, 4, 16),
+            section_code="RISK_FACTORS",
+            content_md="TSMC faces geopolitical and export-control risks.",
+        )
+    ]
+    ans = hydrate_and_render_claims(
+        synthesized_claims=[
+            SynthesizedClaim(
+                theme="Geopolitical",
+                statement="TSMC faces export-control risks.",
+                materiality="HIGH",
+                novelty="NEW",
+                chunk_ids=["0001628280-26-025362#RISK_FACTORS#0001", "hallucinated#0001"],
+            ),
+            SynthesizedClaim(
+                theme="Supply Chain",
+                statement="Geopolitical risks affect supply.",
+                materiality="MEDIUM",
+                novelty="RECURRING",
+                chunk_ids=["0001628280-26-025362#RISK_FACTORS#0001"],
+            ),
+        ],
+        candidates=cands,
+        xbrl_claims=[],
+        has_risk_diff_changes=True,
+        gold_nums=[],
+        calc_nums=[],
+        as_of_cutoff=None,
+        route_taken="gemini",
+        provider_errors={},
+    )
+    assert ans.abstained is False
+    assert len(ans.claims) == 2
+    # Both claims deduplicate to citation_index=1 with DB-hydrated filing_date 2026-04-16
+    assert ans.claims[0].citation_markers == [1]
+    assert ans.claims[1].citation_markers == [1]
+    assert ans.claims[0].citations[0].filing_date == date(2026, 4, 16)
+    assert ans.claims[0].citations[0].form_type == "20-F"

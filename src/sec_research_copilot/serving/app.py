@@ -302,9 +302,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "answer": _EMAIL_RE.sub("[REDACTED_EMAIL]", redact_sensitive_text(payload.answer)),
             "reason": _EMAIL_RE.sub("[REDACTED_EMAIL]", redact_sensitive_text(payload.reason)),
         }
+        issue_url: str | None = None
+        if cfg.github_token:
+            try:
+                async with httpx.AsyncClient(timeout=5.0) as gh_client:
+                    gh_resp = await gh_client.post(
+                        f"https://api.github.com/repos/{cfg.github_repo}/issues",
+                        headers={
+                            "Authorization": f"Bearer {cfg.github_token}",
+                            "Accept": "application/vnd.github+json",
+                        },
+                        json={
+                            "title": f"HITL Flag: {scrubbed['query'][:100]}",
+                            "body": (
+                                f"**Reason:** {scrubbed['reason']}\n\n"
+                                f"**Query:** {scrubbed['query']}\n\n"
+                                f"**Answer:**\n{scrubbed['answer'][:1500]}"
+                            ),
+                            "labels": ["needs-hitl-review"],
+                        },
+                    )
+                    if gh_resp.status_code in (200, 201):
+                        issue_url = str(gh_resp.json().get("html_url", ""))
+            except httpx.HTTPError:
+                issue_url = None
         return {
             "status": "accepted",
             "daily_count": new_count,
+            "issue_url": issue_url,
             "payload": scrubbed,
         }
 

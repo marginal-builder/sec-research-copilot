@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = None
     openrouter_model: str = "openrouter/free"
     tiingo_api_key: str | None = None
+    github_token: str | None = None
+    github_repo: str = "marginal-builder/sec-research-copilot"
 
     aws_endpoint_url_s3: str | None = None
     neon_s3_endpoint: str | None = None

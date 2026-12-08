@@ -100,6 +100,7 @@ class CopilotOrchestrator:
         reranker_skipped = False
         query_embedding: list[float] | None = None
         fundamentals: list[dict[str, Any]] = []
+        risk_diffs: list[dict[str, Any]] = []
         extra_errors: dict[str, str] = {}
         prefer_section = "MDA" if is_quantitative_kpi_query(query) else None
 
@@ -111,6 +112,19 @@ class CopilotOrchestrator:
                 raw_facts = fund_resp.get("facts", [])
                 if isinstance(raw_facts, list):
                     fundamentals = [f for f in raw_facts if isinstance(f, dict)]
+
+                diff_sql = """
+                    SELECT current_accession, prior_accession, form_type,
+                           filed_at_utc, diff_mode, items_json
+                    FROM gold_risk_diffs
+                    WHERE cik = %s AND filed_at_utc <= %s
+                    ORDER BY filed_at_utc DESC
+                    LIMIT 3
+                """
+                async with pool.connection() as conn:
+                    async with conn.cursor(row_factory=dict_row) as cur:
+                        await cur.execute(diff_sql, (issuer.cik, effective_cutoff))
+                        risk_diffs = [dict(r) for r in await cur.fetchall()]
 
             if self._settings.gemini_api_key:
                 embedder = GeminiEmbedder(self._settings.gemini_api_key)
@@ -157,6 +171,7 @@ class CopilotOrchestrator:
             allowed_tickers=set(self._by_ticker.keys()),
             candidates=candidates,
             fundamentals=fundamentals,
+            risk_diffs=risk_diffs,
             guard=self._guard,
             synthesizer=self._synthesizer,
             cache=self._cache,

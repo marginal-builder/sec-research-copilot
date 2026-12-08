@@ -74,6 +74,9 @@ class CitationRef(BaseModel):
     accession_number: str
     filing_date: date
     quote_span: str
+    form_type: str | None = None
+    section_code: str | None = None
+    citation_index: int | None = None
 
 
 class ClaimWithCitation(BaseModel):
@@ -81,6 +84,27 @@ class ClaimWithCitation(BaseModel):
 
     statement: str
     citations: list[CitationRef] = Field(min_length=1)
+    theme: str | None = None
+    materiality: Literal["HIGH", "MEDIUM", "LOW"] | None = None
+    novelty: Literal["NEW", "MODIFIED", "RECURRING", "UNSPECIFIED"] | None = None
+    citation_markers: list[int] = Field(default_factory=list)
+
+
+class SynthesizedClaim(BaseModel):
+    """Compact Claim-First LLM output item (provenance hydrated deterministically from DB)."""
+
+    theme: str
+    statement: str
+    materiality: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
+    novelty: Literal["NEW", "MODIFIED", "RECURRING", "UNSPECIFIED"] = "UNSPECIFIED"
+    chunk_ids: list[str] = Field(min_length=1)
+
+
+class ClaimFirstPayload(BaseModel):
+    """Claim-First structured output contract returned by LLM providers."""
+
+    claims: list[SynthesizedClaim] = Field(default_factory=list)
+    abstention_reason: str | None = None
 
 
 class CitationAnswer(BaseModel):
