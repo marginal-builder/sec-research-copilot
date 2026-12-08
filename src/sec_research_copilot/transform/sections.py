@@ -94,7 +94,9 @@ class _HtmlToMarkdownParser(HTMLParser):
 
     def get_markdown(self) -> str:
         raw = "".join(self._out)
-        return re.sub(r"\n{3,}", "\n\n", raw).strip()
+        # Normalize Unicode thin/non-breaking/zero-width spaces from SEC iXBRL HTML
+        normalized = re.sub(r"[\u00a0\u2000-\u200b\ufeff]", " ", raw)
+        return re.sub(r"\n{3,}", "\n\n", normalized).strip()
 
 
 def html_to_markdown(html_text: str) -> str:
@@ -105,64 +107,92 @@ def html_to_markdown(html_text: str) -> str:
     return parser.get_markdown()
 
 
-_SECTION_PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+_SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
     "10-K": [
-        ("RISK_FACTORS", re.compile(r"(?im)^#{0,4}\s*item\s+1a[\.\:\s\-]+risk\s+factors")),
+        ("RISK_FACTORS", [re.compile(r"(?im)^#{0,4}\s*item\s+1a[\.\:\s\-]+risk\s+factors")]),
         (
             "MDA",
-            re.compile(
-                r"(?im)^#{0,4}\s*item\s+7[\.\:\s\-]+management.{0,10}s\s+discussion"
-            ),
+            [
+                re.compile(
+                    r"(?im)^#{0,4}\s*item\s+7[\.\:\s\-]+management.{0,10}s\s+discussion"
+                )
+            ],
         ),
     ],
     "10-Q": [
-        ("RISK_FACTORS", re.compile(r"(?im)^#{0,4}\s*item\s+1a[\.\:\s\-]+risk\s+factors")),
+        ("RISK_FACTORS", [re.compile(r"(?im)^#{0,4}\s*item\s+1a[\.\:\s\-]+risk\s+factors")]),
         (
             "MDA",
-            re.compile(
-                r"(?im)^#{0,4}\s*item\s+2[\.\:\s\-]+management.{0,10}s\s+discussion"
-            ),
+            [
+                re.compile(
+                    r"(?im)^#{0,4}\s*item\s+2[\.\:\s\-]+management.{0,10}s\s+discussion"
+                )
+            ],
         ),
     ],
     "20-F": [
-        ("RISK_FACTORS", re.compile(r"(?im)^#{0,4}\s*item\s+3\.?d[\.\:\s\-]+risk\s+factors")),
+        (
+            "RISK_FACTORS",
+            [
+                re.compile(r"(?im)^#{0,4}\s*item\s+3\.?d[\.\:\s\-]+risk\s+factors"),
+                re.compile(
+                    r"(?ims)^#{0,4}\s*item\s+3[\.\:\s\-]+key\s+information.{0,2000}?"
+                    r"^(?:#{0,4}\s*)?(?:d\.?\s+)?risk\s+factors\b"
+                ),
+                re.compile(r"(?im)^#{0,4}\s*risk\s+factors\s*$"),
+            ],
+        ),
         (
             "MDA",
-            re.compile(r"(?im)^#{0,4}\s*item\s+5[\.\:\s\-]+operating\s+and\s+financial"),
+            [
+                re.compile(r"(?im)^#{0,4}\s*item\s+5[\.\:\s\-]+operating\s+and\s+financial"),
+                re.compile(
+                    r"(?im)^#{0,4}\s*financial\s+performance"
+                    r"(?:\s*[–\-]\s*performance\s+kpis)?\s*$"
+                ),
+            ],
         ),
     ],
 }
 
 _NEXT_ITEM_RE = re.compile(r"(?im)^#{0,4}\s*item\s+\d+[a-z]?(\.[a-z])?[\.\:\s\-]+")
+_MAX_SECTION_CHARS = 80_000
 
 
 def extract_sections_from_markdown(markdown_text: str, form_type: str) -> list[ExtractedSection]:
     """Extract canonical sections (``RISK_FACTORS``, ``MDA``) skipping TOC stubs."""
     base_form = form_type.replace("/A", "").strip().upper()
-    patterns = _SECTION_PATTERNS.get(base_form, [])
+    section_specs = _SECTION_PATTERNS.get(base_form, [])
     sections: list[ExtractedSection] = []
 
-    for section_code, pat in patterns:
-        for match in pat.finditer(markdown_text):
-            start = match.start()
-            nl_idx = markdown_text.find("\n", start)
-            heading_line = (
-                markdown_text[start:nl_idx] if nl_idx != -1 else markdown_text[start:]
-            ).strip()
-            rest = markdown_text[match.end() :]
-            next_match = _NEXT_ITEM_RE.search(rest)
-            end = match.end() + next_match.start() if next_match else len(markdown_text)
-            content = markdown_text[start:end].strip()
-            body_without_heading = content[len(heading_line) :].strip()
-            # Skip short Table-of-Contents stubs (e.g. "Item 1A. Risk Factors ... 14")
-            if next_match is not None and len(body_without_heading) < 60:
-                continue
-            sections.append(
-                ExtractedSection(
+    for section_code, patterns in section_specs:
+        extracted: ExtractedSection | None = None
+        for pat in patterns:
+            for match in pat.finditer(markdown_text):
+                start = match.start()
+                nl_idx = markdown_text.find("\n", start)
+                heading_line = (
+                    markdown_text[start:nl_idx] if nl_idx != -1 else markdown_text[start:]
+                ).strip()
+                rest = markdown_text[match.end() :]
+                next_match = _NEXT_ITEM_RE.search(rest)
+                end = match.end() + next_match.start() if next_match else len(markdown_text)
+                end = min(end, start + _MAX_SECTION_CHARS)
+                content = markdown_text[start:end].strip()
+                body_without_heading = content[len(heading_line) :].strip()
+                # Skip short Table-of-Contents stubs (e.g. "Item 1A. Risk Factors ... 14")
+                if next_match is not None and len(body_without_heading) < 60:
+                    continue
+                if len(body_without_heading) < 25:
+                    continue
+                extracted = ExtractedSection(
                     section_code=section_code,
                     heading=heading_line.lstrip("# ").strip(),
                     content_md=content,
                 )
-            )
-            break
+                break
+            if extracted is not None:
+                break
+        if extracted is not None:
+            sections.append(extracted)
     return sections

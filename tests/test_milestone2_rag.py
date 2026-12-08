@@ -299,3 +299,37 @@ def test_hidden_ixbrl_toc_skip_chunk_sandbox_and_amendment_cache_bust() -> None:
         "0001045810", datetime(2025, 3, 10, 18, 0, tzinfo=UTC), "0001045810-25-000099"
     )
     assert wm_orig != wm_amend
+
+
+def test_20f_split_item3_risk_factors_and_asml_item5_variants() -> None:
+    # 1. Split Item 3 + D. Risk Factors with Unicode thin spaces (TSM style)
+    tsm_html = """
+    <html><body>
+      <h2>ITEM\u20093.KEY INFORMATION</h2>
+      <p>D. Risk Factors</p>
+      <p>We face concentrated foundry capacity and geopolitical supply-chain risks in Taiwan.</p>
+      <h2>ITEM\u20095.OPERATING AND FINANCIAL REVIEWS AND PROSPECTS</h2>
+      <p>Net revenue increased significantly year over year driven by 3nm and 5nm demand.</p>
+    </body></html>
+    """
+    tsm_sections = extract_sections_from_markdown(html_to_markdown(tsm_html), "20-F")
+    tsm_codes = {s.section_code: s for s in tsm_sections}
+    assert "RISK_FACTORS" in tsm_codes
+    assert "geopolitical supply-chain risks" in tsm_codes["RISK_FACTORS"].content_md
+    assert "MDA" in tsm_codes
+
+    # 2. Integrated annual report headings (ASML style)
+    asml_html = """
+    <html><body>
+      <h2>Risk factors</h2>
+      <p>We rely on a limited number of suppliers for critical EUV lithography subsystems.</p>
+      <h2>Financial performance – Performance KPIs</h2>
+      <p>Total net sales in 2025 were EUR 28.3 billion with gross margin of 51.3%.</p>
+    </body></html>
+    """
+    asml_sections = extract_sections_from_markdown(html_to_markdown(asml_html), "20-F")
+    asml_codes = {s.section_code: s for s in asml_sections}
+    assert "RISK_FACTORS" in asml_codes
+    assert "EUV lithography subsystems" in asml_codes["RISK_FACTORS"].content_md
+    assert "MDA" in asml_codes
+    assert "EUR 28.3 billion" in asml_codes["MDA"].content_md
