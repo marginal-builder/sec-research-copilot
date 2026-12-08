@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - name: Install dependencies
@@ -52,3 +52,6 @@ jobs:
           else
             gh issue create --repo "${{ github.repository }}" --title "Ops: Daily Ingest Failure" --label "ops-ingest-failure" --body "Daily ingest failed on $(date -u +%Y-%m-%dT%H:%M:%SZ). Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
+      - name: Fail Job if Ingest Failed
+        if: steps.run_ingest.outcome == 'failure'
+        run: exit 1
