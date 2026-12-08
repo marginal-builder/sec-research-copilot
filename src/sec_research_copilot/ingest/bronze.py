@@ -55,9 +55,14 @@ def tiingo_key(ingest_date: date, cik: str, content_sha256: str) -> str:
 
 def create_s3_client(settings: Settings) -> Any | None:
     """Create a path-style SigV4 boto3 S3 client for Neon Object Storage."""
-    endpoint = settings.s3_endpoint_url
-    if not endpoint or not settings.aws_access_key_id or not settings.aws_secret_access_key:
+    raw_endpoint = settings.s3_endpoint_url
+    if not raw_endpoint or not settings.aws_access_key_id or not settings.aws_secret_access_key:
         return None
+    endpoint = raw_endpoint.strip().strip('"').strip("'")
+    if not endpoint:
+        return None
+    if not endpoint.startswith(("http://", "https://")):
+        endpoint = f"https://{endpoint}"
 
     import boto3  # type: ignore[import-untyped]
     from botocore.config import Config  # type: ignore[import-untyped]
@@ -65,9 +70,9 @@ def create_s3_client(settings: Settings) -> Any | None:
     return boto3.client(
         "s3",
         endpoint_url=endpoint,
-        region_name=settings.aws_region,
-        aws_access_key_id=settings.aws_access_key_id,
-        aws_secret_access_key=settings.aws_secret_access_key,
+        region_name=settings.aws_region.strip().strip('"').strip("'"),
+        aws_access_key_id=settings.aws_access_key_id.strip().strip('"').strip("'"),
+        aws_secret_access_key=settings.aws_secret_access_key.strip().strip('"').strip("'"),
         config=Config(s3={"addressing_style": "path"}, signature_version="s3v4"),
     )
 
