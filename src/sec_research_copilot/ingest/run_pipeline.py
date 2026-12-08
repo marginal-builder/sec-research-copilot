@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -20,6 +20,7 @@ from sec_research_copilot.ingest.bronze import (
     fx_key,
     sha256_bytes,
     submissions_key,
+    tiingo_key,
 )
 from sec_research_copilot.ingest.edgar import (
     EdgarTokenBucketThrottler,
@@ -27,8 +28,10 @@ from sec_research_copilot.ingest.edgar import (
     fetch_companyfacts,
     fetch_submissions_with_overflow,
     merge_submissions_filings,
+    parse_acceptance_datetime_utc,
 )
 from sec_research_copilot.ingest.fx import fred_csv_url, parse_fred_h10_csv
+from sec_research_copilot.ingest.tiingo import fetch_tiingo_eod, parse_tiingo_eod_payload
 from sec_research_copilot.rag.embedder import (
     EMBEDDING_DIMS,
     EMBEDDING_MODEL_ID,
@@ -36,7 +39,7 @@ from sec_research_copilot.rag.embedder import (
 )
 from sec_research_copilot.transform.chunker import CHUNKING_VERSION, chunk_section_markdown
 from sec_research_copilot.transform.migrations import apply_migrations
-from sec_research_copilot.transform.pit import resolve_pit_fundamentals
+from sec_research_copilot.transform.pit import compute_adjusted_shocks, resolve_pit_fundamentals
 from sec_research_copilot.transform.risk_diffs import compute_risk_diff
 from sec_research_copilot.transform.sections import (
     extract_sections_from_markdown,
@@ -101,10 +104,10 @@ async def run_unstructured_backfill(
             existing_ids = {str(r[0]) for r in cur.fetchall()}
             pending = [c for c in chunks if c.chunk_id not in existing_ids]
             if pending:
-                vectors = await embedder.embed_documents([c.content_md for c in pending])
-                for chunk, vec in zip(pending, vectors, strict=True):
-                    vec_literal = "[" + ",".join(f"{x:.8f}" for x in vec) + "]"
-                    cur.execute(
+                for b_start in range(0, len(pending), 20):
+                    batch_chunks = pending[b_start : b_start + 20]
+                    vectors = await embedder.embed_documents([c.content_md for c in batch_chunks])
+                    cur.executemany(
                         """
                         INSERT INTO gold_filing_chunks (
                             chunk_id, cik, accession_number, form_type, filed_at_utc,
@@ -113,24 +116,27 @@ async def run_unstructured_backfill(
                         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, %s, %s, %s)
                         ON CONFLICT (chunk_id) DO NOTHING
                         """,
-                        (
-                            chunk.chunk_id,
-                            chunk.cik,
-                            chunk.accession_number,
-                            chunk.form_type,
-                            chunk.filed_at_utc,
-                            chunk.filing_date,
-                            chunk.section_code,
-                            chunk.chunk_index,
-                            chunk.content_md,
-                            chunk.token_count,
-                            vec_literal,
-                            EMBEDDING_MODEL_ID,
-                            EMBEDDING_DIMS,
-                            CHUNKING_VERSION,
-                        ),
+                        [
+                            (
+                                chunk.chunk_id,
+                                chunk.cik,
+                                chunk.accession_number,
+                                chunk.form_type,
+                                chunk.filed_at_utc,
+                                chunk.filing_date,
+                                chunk.section_code,
+                                chunk.chunk_index,
+                                chunk.content_md,
+                                chunk.token_count,
+                                "[" + ",".join(f"{x:.8f}" for x in vec) + "]",
+                                EMBEDDING_MODEL_ID,
+                                EMBEDDING_DIMS,
+                                CHUNKING_VERSION,
+                            )
+                            for chunk, vec in zip(batch_chunks, vectors, strict=True)
+                        ],
                     )
-                    embedded_count += 1
+                    embedded_count += len(batch_chunks)
 
     if risk_md:
         diff = compute_risk_diff(
@@ -174,6 +180,9 @@ async def run_milestone1_pipeline(
     user_agent: str,
     settings: Settings,
     bronze_dir: Path = Path(".scratch/bronze"),
+    include_tiingo: bool = False,
+    include_unstructured: bool = False,
+    max_filings_per_issuer: int = 2,
 ) -> dict[str, int]:
     """Run idempotent migrations + EDGAR/FX Bronze -> Silver -> Gold ingest."""
     if not settings.direct_database_url:
@@ -203,6 +212,15 @@ async def run_milestone1_pipeline(
 
     silver_count = 0
     gold_count = 0
+    price_count = 0
+    shock_count = 0
+    chunk_count = 0
+    embedded_count = 0
+    embedder = (
+        GeminiEmbedder(settings.gemini_api_key, min_batch_interval_seconds=2.0)
+        if include_unstructured and settings.gemini_api_key
+        else None
+    )
 
     async with httpx.AsyncClient(headers=build_edgar_headers(user_agent), timeout=30.0) as client:
         with psycopg.connect(settings.direct_database_url, autocommit=True) as conn:
@@ -371,6 +389,124 @@ async def run_milestone1_pipeline(
                     )
                     gold_count += len(gold_facts)
 
+                    if include_tiingo and settings.tiingo_api_key:
+                        raw_prices = await fetch_tiingo_eod(
+                            client,
+                            issuer.ticker,
+                            settings.tiingo_api_key,
+                            start_date=today - timedelta(days=365 * 3),
+                        )
+                        p_bytes = json.dumps(raw_prices).encode("utf-8")
+                        bronze.put_if_changed(
+                            feed_type="tiingo_eod",
+                            cik=issuer.cik,
+                            object_key=tiingo_key(today, issuer.cik, sha256_bytes(p_bytes)),
+                            raw_bytes=p_bytes,
+                        )
+                        price_rows = parse_tiingo_eod_payload(issuer.cik, issuer.ticker, raw_prices)
+                        shocks = compute_adjusted_shocks(price_rows, threshold_pct=0.03)
+                        ordered_prices = sorted(price_rows, key=lambda r: r.trade_date)
+                        ret_by_date: dict[date, float | None] = {}
+                        for idx, pr in enumerate(ordered_prices):
+                            if idx == 0 or ordered_prices[idx - 1].adj_close <= 0:
+                                ret_by_date[pr.trade_date] = None
+                            else:
+                                ret_by_date[pr.trade_date] = round(
+                                    (pr.adj_close / ordered_prices[idx - 1].adj_close) - 1.0, 8
+                                )
+                        cur.executemany(
+                            """
+                            INSERT INTO silver_daily_prices (
+                                cik, ticker, trade_date, close, adj_close, volume, daily_return_adj
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            ON CONFLICT (cik, ticker, trade_date) DO UPDATE SET
+                                close = EXCLUDED.close,
+                                adj_close = EXCLUDED.adj_close,
+                                volume = EXCLUDED.volume,
+                                daily_return_adj = EXCLUDED.daily_return_adj
+                            """,
+                            [
+                                (
+                                    pr.cik,
+                                    pr.ticker,
+                                    pr.trade_date,
+                                    pr.close,
+                                    pr.adj_close,
+                                    pr.volume,
+                                    ret_by_date[pr.trade_date],
+                                )
+                                for pr in ordered_prices
+                            ],
+                        )
+                        price_count += len(ordered_prices)
+                        cur.executemany(
+                            """
+                            INSERT INTO gold_shock_events (
+                                shock_id, cik, ticker, trade_date, adj_close,
+                                daily_return_adj, threshold_pct, event_ts_utc
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                            ON CONFLICT (cik, ticker, trade_date) DO UPDATE SET
+                                adj_close = EXCLUDED.adj_close,
+                                daily_return_adj = EXCLUDED.daily_return_adj
+                            """,
+                            [
+                                (
+                                    sh.shock_id,
+                                    sh.cik,
+                                    sh.ticker,
+                                    sh.trade_date,
+                                    sh.adj_close,
+                                    sh.daily_return_adj,
+                                    sh.threshold_pct,
+                                    sh.event_ts_utc,
+                                )
+                                for sh in shocks
+                            ],
+                        )
+                        shock_count += len(shocks)
+
+                    if include_unstructured:
+                        recent = submissions.get("filings", {}).get("recent", {})
+                        accs = recent.get("accessionNumber", [])
+                        forms = recent.get("form", [])
+                        acc_dts = recent.get("acceptanceDateTime", [])
+                        prim_docs = recent.get("primaryDocument", [])
+                        target_forms = {f for f in issuer.forms if f in ("10-K", "10-Q", "20-F")}
+                        processed = 0
+                        for acc, frm, acc_dt, pdoc in zip(
+                            accs, forms, acc_dts, prim_docs, strict=False
+                        ):
+                            if processed >= max_filings_per_issuer:
+                                break
+                            if frm not in target_forms or not pdoc or not acc_dt:
+                                continue
+                            acc_nodash = str(acc).replace("-", "")
+                            doc_url = (
+                                f"https://www.sec.gov/Archives/edgar/data/"
+                                f"{int(issuer.cik)}/{acc_nodash}/{pdoc}"
+                            )
+                            await throttler.acquire()
+                            doc_resp = await client.get(doc_url)
+                            if doc_resp.status_code != 200:
+                                continue
+                            throttler.record_success()
+                            res = await run_unstructured_backfill(
+                                conn=conn,
+                                cik=issuer.cik,
+                                ticker=issuer.ticker,
+                                form_type=str(frm),
+                                accession_number=str(acc),
+                                filed_at_utc=parse_acceptance_datetime_utc(str(acc_dt)),
+                                filing_html=doc_resp.content,
+                                primary_doc=str(pdoc),
+                                bronze=bronze,
+                                embedder=embedder,
+                                is_fpi=("20-F" in issuer.forms),
+                            )
+                            chunk_count += res["chunks"]
+                            embedded_count += res["embedded"]
+                            processed += 1
+
                 for rec in bronze.manifest:
                     cur.execute(
                         """
@@ -389,26 +525,39 @@ async def run_milestone1_pipeline(
                         ),
                     )
 
-    return {"silver_facts": silver_count, "gold_facts": gold_count}
+    return {
+        "silver_facts": silver_count,
+        "gold_facts": gold_count,
+        "prices": price_count,
+        "shocks": shock_count,
+        "chunks": chunk_count,
+        "embedded": embedded_count,
+    }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Milestone 1 Bronze->Silver->Gold pipeline")
+    parser = argparse.ArgumentParser(description="Run Milestone 1/2 Bronze->Silver->Gold pipeline")
     parser.add_argument("--tickers", nargs="+", default=["NVDA", "TSM"])
     parser.add_argument(
         "--user-agent",
-        default="SECEarningsCopilot dev@example.com",
+        default="ResearchCopilot contact@sec-research-copilot.org",
         help="SEC EDGAR Fair Access User-Agent",
     )
+    parser.add_argument("--include-tiingo", action="store_true")
+    parser.add_argument("--include-unstructured", action="store_true")
+    parser.add_argument("--max-filings-per-issuer", type=int, default=2)
     args = parser.parse_args()
     counts = asyncio.run(
         run_milestone1_pipeline(
             tickers=args.tickers,
             user_agent=args.user_agent,
             settings=Settings(),
+            include_tiingo=args.include_tiingo,
+            include_unstructured=args.include_unstructured,
+            max_filings_per_issuer=args.max_filings_per_issuer,
         )
     )
-    print(f"Milestone 1 ingest complete: {counts}")
+    print(f"Pipeline ingest complete: {counts}")
 
 
 if __name__ == "__main__":

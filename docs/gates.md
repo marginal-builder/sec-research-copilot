@@ -21,3 +21,13 @@ Date Frozen: December 8, 2026
 ## Gate 4: Daily Price & FX Sources
 - **EOD Equity Prices**: Tiingo Free Tier (15 tickers = 15 calls/day; 30+ yr EOD history). Two-Mode Display Policy: Public Demo Mode shows zero raw OHLCV (derived server-side `adjClose` shock flags only); BYO-Token Mode accepts stateless `X-Tiingo-Token` header (redacted from all logs/traces).
 - **FX Rates**: FRED H.10 direct CSV (`DEXUSEU` and `DEXTAUS`, normalized to `usd_per_native_unit`, `.` holiday sentinels carried forward, Frankfurter v2 fallback).
+
+## Verified Live Gate Status (2026-12-08)
+- `edgar`: `OK (200)` (requires non-`noreply` `User-Agent`)
+- `fred_dexuseu` / `fred_dextaus`: `OK (200)`
+- `tiingo`: `OK (200)`
+- `gemini`: `OK (200)`
+- `groq`: `OK (200)`
+- `cloudflare_ai`: `CONFIGURED`
+- `neon_pooled` / `neon_direct`: `OK` (`aged-bird-42152804`, `aws-us-east-1`, Postgres 18)
+- `neon_object_storage`: `SKIP` (`NEON_S3_ENDPOINT` unset; local Bronze + `ops_bronze_manifest` active)

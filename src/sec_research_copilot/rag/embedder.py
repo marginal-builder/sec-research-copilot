@@ -72,8 +72,18 @@ class GeminiEmbedder:
                         for t in batch
                     ]
                 }
-                resp = await client.post(url, params={"key": self._api_key}, json=payload)
-                resp.raise_for_status()
+                for attempt in range(5):
+                    resp = await client.post(
+                        url,
+                        headers={"x-goog-api-key": self._api_key},
+                        json=payload,
+                    )
+                    if resp.status_code == 429 and attempt < 4:
+                        retry_after = float(resp.headers.get("Retry-After", 20 * (attempt + 1)))
+                        await asyncio.sleep(min(retry_after, 65.0))
+                        continue
+                    resp.raise_for_status()
+                    break
                 data = resp.json()
                 for emb in data["embeddings"]:
                     results.append(l2_normalize([float(x) for x in emb["values"]]))
