@@ -85,6 +85,26 @@ class _HtmlToMarkdownParser(HTMLParser):
     def _flush_table(self) -> None:
         if not self._table_rows:
             return
+        # Detect SEC HTML bullet-layout tables (spacer cells + bullet glyph + prose cell)
+        bullet_glyphs = {"•", "-", "*", "▪", "◦", "●", "–", "—"}
+        is_bullet_layout = True
+        bullet_lines: list[str] = []
+        for row in self._table_rows:
+            non_empty = [c.strip() for c in row if c.strip()]
+            if not non_empty:
+                continue
+            if len(non_empty) == 2 and non_empty[0] in bullet_glyphs:
+                bullet_lines.append(f"- {non_empty[1]}")
+            elif len(non_empty) == 1 and non_empty[0] not in bullet_glyphs:
+                bullet_lines.append(non_empty[0])
+            else:
+                is_bullet_layout = False
+                break
+
+        if is_bullet_layout and bullet_lines:
+            self._out.append("\n\n" + "\n".join(bullet_lines) + "\n\n")
+            return
+
         width = max(len(r) for r in self._table_rows)
         padded = [r + [""] * (width - len(r)) for r in self._table_rows]
         header = "| " + " | ".join(padded[0]) + " |"
@@ -156,7 +176,7 @@ _SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
 }
 
 _NEXT_ITEM_RE = re.compile(r"(?im)^#{0,4}\s*item\s+\d+[a-z]?(\.[a-z])?[\.\:\s\-]+")
-_MAX_SECTION_CHARS = 80_000
+_MAX_SECTION_CHARS = 250_000
 
 
 def extract_sections_from_markdown(markdown_text: str, form_type: str) -> list[ExtractedSection]:

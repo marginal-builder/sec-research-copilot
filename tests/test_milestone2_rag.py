@@ -363,3 +363,85 @@ def test_sentence_snapped_chunker_prefix_and_word_truncation() -> None:
 
     fenced = '```json\n{"answer": "ok"}\n```'
     assert strip_json_fences(fenced) == '{"answer": "ok"}'
+
+
+def test_bullet_table_cleanup_and_vintage_dedup() -> None:
+    from sec_research_copilot.rag.retrieval import (
+        RetrievalCandidate,
+        deduplicate_vintage_chunks,
+        plan_query_facets,
+    )
+    from sec_research_copilot.rag.verifier import extract_best_supporting_span
+
+    # Bullet-layout HTML table should become clean bullet list, not | | • | |
+    html = """
+    <html><body>
+      <h2>Item 1A. Risk Factors</h2>
+      <table>
+        <tr>
+          <td></td><td>•</td><td></td>
+          <td>Disruptions caused by natural disasters or typhoons.</td>
+        </tr>
+        <tr><td></td><td>•</td><td></td><td>Power outages or water shortages at fab sites.</td></tr>
+      </table>
+    </body></html>
+    """
+    md = html_to_markdown(html)
+    assert "| • |" not in md
+    assert "- Disruptions caused by natural disasters or typhoons." in md
+
+    # Metadata-driven query planner incorporates domicile_country + sector_role generically
+    sub_qs, themes = plan_query_facets(
+        "What were the key supply-chain and geopolitical risks?",
+        domicile_country="Taiwan",
+        sector_role="semiconductor foundry",
+    )
+    assert any("Taiwan" in sq for sq in sub_qs)
+    assert "Supply Chain & Manufacturing" in themes
+    assert "Geopolitical & Export Controls" in themes
+
+    # Vintage-aware dedup keeps latest filing and drops near-duplicate older boilerplate
+    c_new = RetrievalCandidate(
+        chunk_id="2026#0004",
+        cik="0001046179",
+        accession_number="2026",
+        form_type="20-F",
+        filing_date=date(2026, 4, 16),
+        section_code="RISK_FACTORS",
+        content_md=(
+            "Geopolitical instability and military conflicts such as Ukraine affect supply chains."
+        ),
+        rrf_score=0.05,
+    )
+    c_old = RetrievalCandidate(
+        chunk_id="2025#0004",
+        cik="0001046179",
+        accession_number="2025",
+        form_type="20-F",
+        filing_date=date(2025, 4, 17),
+        section_code="RISK_FACTORS",
+        content_md=(
+            "Geopolitical instability and military conflicts such as Ukraine affect supply chains."
+        ),
+        rrf_score=0.04,
+    )
+    deduped = deduplicate_vintage_chunks([c_old, c_new])
+    assert len(deduped) == 1
+    assert deduped[0].chunk_id == "2026#0004"
+
+    # Entailment span extractor picks supporting sentence and rejects unrelated IP/tax chunk
+    chunk = (
+        "Relating to alleged intellectual property matters could prevent manufacturing. "
+        "We experienced power outages and water shortages at our fab facilities."
+    )
+    best, _score, ok = extract_best_supporting_span(
+        "Power outages and water shortages at fab facilities.", chunk
+    )
+    assert ok is True
+    assert "power outages" in best.lower()
+
+    _, _, bad_ok = extract_best_supporting_span(
+        "TSMC notified U.S. authorities in October 2024 about chip diversion.",
+        "Loss of tax benefits and termination of tax incentives could harm goodwill.",
+    )
+    assert bad_ok is False

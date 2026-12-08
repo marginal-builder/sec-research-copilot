@@ -126,6 +126,8 @@ class CopilotOrchestrator:
                         await cur.execute(diff_sql, (issuer.cik, effective_cutoff))
                         risk_diffs = [dict(r) for r in await cur.fetchall()]
 
+            domicile = issuer.domicile_country if issuer else None
+            role = issuer.sector_role if issuer else None
             if self._settings.gemini_api_key:
                 embedder = GeminiEmbedder(self._settings.gemini_api_key)
                 try:
@@ -136,6 +138,8 @@ class CopilotOrchestrator:
                         query_embedding=query_embedding,
                         as_of_cutoff=effective_cutoff,
                         cik=issuer.cik if issuer else None,
+                        domicile_country=domicile,
+                        sector_role=role,
                         prefer_section=prefer_section,
                         reranker=self._reranker,
                     )
@@ -148,6 +152,8 @@ class CopilotOrchestrator:
                         query_text=query,
                         as_of_cutoff=effective_cutoff,
                         cik=issuer.cik if issuer else None,
+                        domicile_country=domicile,
+                        sector_role=role,
                         prefer_section=prefer_section,
                     )
                     candidates = ret.chunks
@@ -158,6 +164,8 @@ class CopilotOrchestrator:
                     query_text=query,
                     as_of_cutoff=effective_cutoff,
                     cik=issuer.cik if issuer else None,
+                    domicile_country=domicile,
+                    sector_role=role,
                     prefer_section=prefer_section,
                 )
                 candidates = ret.chunks

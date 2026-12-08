@@ -58,6 +58,66 @@ class VerificationResult(BaseModel):
     ungrounded_numbers: list[float] = []
 
 
+_STOPWORDS = frozenset({
+    "the", "and", "for", "that", "with", "from", "this", "our", "are", "was", "were",
+    "may", "could", "would", "have", "has", "had", "been", "into", "such", "which",
+    "also", "other", "their", "they", "them", "these", "those", "will", "can", "not",
+    "about", "more", "than", "any", "all", "its", "per", "due", "over", "under",
+})
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]{3,}", text.lower())
+        if tok not in _STOPWORDS
+    }
+
+
+def extract_best_supporting_span(
+    statement: str,
+    chunk_text: str,
+    *,
+    min_score: float = 0.18,
+) -> tuple[str, float, bool]:
+    """Find the highest-entailment sentence in ``chunk_text`` for ``statement``.
+
+    Returns ``(best_sentence, score, is_entailed)``.
+    """
+    body = chunk_text.strip()
+    if body.startswith("[") and "\n" in body:
+        body = body.split("\n", 1)[1].strip()
+
+    stmt_tokens = _content_tokens(statement)
+    if not stmt_tokens or not body:
+        return body[:240], 0.0, False
+
+    raw_sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+|\n+", body)
+        if len(s.strip()) >= 20
+    ]
+    if not raw_sentences:
+        raw_sentences = [body]
+
+    best_sent = raw_sentences[0]
+    best_score = 0.0
+    for sent in raw_sentences:
+        sent_tokens = _content_tokens(sent)
+        if not sent_tokens:
+            continue
+        overlap = len(stmt_tokens & sent_tokens)
+        # Recall-weighted overlap + light Jaccard penalty for unrelated long sentences
+        recall = overlap / len(stmt_tokens)
+        jaccard = overlap / len(stmt_tokens | sent_tokens)
+        score = 0.7 * recall + 0.3 * jaccard
+        if score > best_score:
+            best_score = score
+            best_sent = sent
+
+    return best_sent, round(best_score, 4), best_score >= min_score
+
+
 def _strip_exempt_tokens(text: str) -> str:
     cleaned = text
     for pat in _EXEMPT_PATTERNS:

@@ -6,6 +6,8 @@ issuers:
     ticker: "ASML"
     security_type: "NY_REGISTRY_SHARE"
     supply_chain_layer: "Lithography & WFE"
+    domicile_country: "Netherlands"
+    sector_role: "EUV lithography equipment"
     forms: ["20-F", "6-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "EUR"
@@ -14,6 +16,8 @@ issuers:
     ticker: "AMAT"
     security_type: "COMMON"
     supply_chain_layer: "Lithography & WFE"
+    domicile_country: "United States"
+    sector_role: "wafer fabrication equipment"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -22,6 +26,8 @@ issuers:
     ticker: "LRCX"
     security_type: "COMMON"
     supply_chain_layer: "Lithography & WFE"
+    domicile_country: "United States"
+    sector_role: "etch and deposition equipment"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -30,6 +36,8 @@ issuers:
     ticker: "TSM"
     security_type: "ADR"
     supply_chain_layer: "Foundry & Memory"
+    domicile_country: "Taiwan"
+    sector_role: "semiconductor foundry"
     forms: ["20-F", "6-K"]
     xbrl_taxonomy: "ifrs-full"
     native_currency: "TWD"
@@ -39,6 +47,8 @@ issuers:
     ticker: "MU"
     security_type: "COMMON"
     supply_chain_layer: "Foundry & Memory"
+    domicile_country: "United States"
+    sector_role: "DRAM and HBM memory"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -47,6 +57,8 @@ issuers:
     ticker: "INTC"
     security_type: "COMMON"
     supply_chain_layer: "Foundry & Memory"
+    domicile_country: "United States"
+    sector_role: "integrated semiconductor manufacturer"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -55,6 +67,8 @@ issuers:
     ticker: "NVDA"
     security_type: "COMMON"
     supply_chain_layer: "Fabless & Networking"
+    domicile_country: "United States"
+    sector_role: "fabless AI GPU and data center compute"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -63,6 +77,8 @@ issuers:
     ticker: "AMD"
     security_type: "COMMON"
     supply_chain_layer: "Fabless & Networking"
+    domicile_country: "United States"
+    sector_role: "fabless CPU and GPU"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -71,6 +87,8 @@ issuers:
     ticker: "AVGO"
     security_type: "COMMON"
     supply_chain_layer: "Fabless & Networking"
+    domicile_country: "United States"
+    sector_role: "fabless networking and custom ASIC"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -79,6 +97,8 @@ issuers:
     ticker: "QCOM"
     security_type: "COMMON"
     supply_chain_layer: "Fabless & Networking"
+    domicile_country: "United States"
+    sector_role: "fabless wireless and mobile SoC"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -87,6 +107,8 @@ issuers:
     ticker: "MSFT"
     security_type: "COMMON"
     supply_chain_layer: "Hyperscalers & OEMs"
+    domicile_country: "United States"
+    sector_role: "hyperscale cloud and AI infrastructure"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -95,6 +117,8 @@ issuers:
     ticker: "AAPL"
     security_type: "COMMON"
     supply_chain_layer: "Hyperscalers & OEMs"
+    domicile_country: "United States"
+    sector_role: "consumer hardware and custom silicon"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -103,6 +127,8 @@ issuers:
     ticker: "AMZN"
     security_type: "COMMON"
     supply_chain_layer: "Hyperscalers & OEMs"
+    domicile_country: "United States"
+    sector_role: "hyperscale cloud AWS and e-commerce"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -111,6 +137,8 @@ issuers:
     ticker: "GOOGL"
     security_type: "COMMON"
     supply_chain_layer: "Hyperscalers & OEMs"
+    domicile_country: "United States"
+    sector_role: "hyperscale cloud and custom TPU"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
@@ -119,6 +147,8 @@ issuers:
     ticker: "META"
     security_type: "COMMON"
     supply_chain_layer: "Hyperscalers & OEMs"
+    domicile_country: "United States"
+    sector_role: "hyperscale AI infrastructure and social"
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"

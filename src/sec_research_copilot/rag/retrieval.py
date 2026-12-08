@@ -1,4 +1,4 @@
-"""PIT-filtered hybrid retrieval, query decomposition, and Cloudflare reranker."""
+"""PIT-filtered hybrid retrieval, metadata-driven planner, and vintage-aware MMR."""
 
 from __future__ import annotations
 
@@ -34,31 +34,86 @@ class RetrievalResult(BaseModel):
     reranker_skipped: bool = False
 
 
-def decompose_query(query: str) -> list[str]:
-    """Deterministically decompose multi-facet SEC queries into focused sub-queries."""
+def plan_query_facets(
+    query: str,
+    *,
+    domicile_country: str | None = None,
+    sector_role: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """Decompose query into metadata-enriched sub-queries and bounded facet themes."""
     q = query.strip()
     if not q:
-        return []
-    sub_queries = [q]
+        return [], ["Key Findings"]
+
     lower = q.lower()
+    geo_ctx = " ".join(p for p in (domicile_country, sector_role) if p).strip()
+    sub_queries: list[str] = [q]
+    themes: list[str] = []
+
     if any(t in lower for t in ("supply", "foundry", "packaging", "concentration", "capacity")):
-        sub_queries.append(
-            "foundry manufacturing packaging supplier concentration purchase obligations"
-        )
+        themes.append("Supply Chain & Manufacturing")
+        sq = "supplier concentration manufacturing capacity purchase obligations"
+        if geo_ctx:
+            sq = f"{geo_ctx} {sq}"
+        sub_queries.append(sq)
+
     if any(t in lower for t in ("geopolit", "export", "china", "tariff", "sanction", "taiwan")):
-        sub_queries.append(
-            "export controls tariffs sanctions China Taiwan geopolitical restrictions"
-        )
-    if any(t in lower for t in ("revenue", "margin", "charge", "impact", "inventory", "risk")):
-        sub_queries.append("MD&A revenue gross margin inventory write-down purchase commitments")
-    # Deduplicate preserving order, cap at 3 sub-queries for latency/quota discipline.
+        themes.append("Geopolitical & Export Controls")
+        sq = "export controls tariffs sanctions geopolitical restrictions"
+        if domicile_country:
+            sq = f"{domicile_country} {sq}"
+        sub_queries.append(sq)
+
+    if any(t in lower for t in ("revenue", "margin", "charge", "impact", "inventory", "capex")):
+        themes.append("Financial Exposure & Operations")
+        sub_queries.append("MD&A revenue gross margin capex inventory commitments")
+
+    if not themes:
+        themes = ["Key Findings", "Financial Exposure & Operations"]
+
     seen: set[str] = set()
-    unique: list[str] = []
+    unique_qs: list[str] = []
     for sq in sub_queries:
         if sq not in seen:
             seen.add(sq)
-            unique.append(sq)
-    return unique[:3]
+            unique_qs.append(sq)
+    return unique_qs[:3], themes[:3]
+
+
+def decompose_query(query: str) -> list[str]:
+    """Backward-compatible wrapper returning decomposed sub-queries."""
+    sub_qs, _ = plan_query_facets(query)
+    return sub_qs
+
+
+def _token_jaccard(a: str, b: str) -> float:
+    ta = set(re.findall(r"[a-z0-9]{3,}", a.lower()))
+    tb = set(re.findall(r"[a-z0-9]{3,}", b.lower()))
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def deduplicate_vintage_chunks(
+    candidates: list[RetrievalCandidate],
+    *,
+    max_similarity: float = 0.72,
+) -> list[RetrievalCandidate]:
+    """Keep latest-vintage chunks and drop near-duplicate older boilerplate."""
+    ordered = sorted(
+        candidates,
+        key=lambda c: (
+            c.rerank_score if c.rerank_score is not None else c.rrf_score,
+            c.filing_date,
+        ),
+        reverse=True,
+    )
+    kept: list[RetrievalCandidate] = []
+    for cand in ordered:
+        if any(_token_jaccard(cand.content_md, k.content_md) >= max_similarity for k in kept):
+            continue
+        kept.append(cand)
+    return kept
 
 
 def reciprocal_rank_fusion(
@@ -116,7 +171,10 @@ class CloudflareReranker:
         if not candidates:
             return RetrievalResult(chunks=[], reranker_skipped=False)
         if not self._account_id or not self._api_token or self.is_circuit_open():
-            return RetrievalResult(chunks=candidates[:top_k], reranker_skipped=True)
+            return RetrievalResult(
+                chunks=deduplicate_vintage_chunks(candidates)[:top_k],
+                reranker_skipped=True,
+            )
 
         url = (
             f"https://api.cloudflare.com/client/v4/accounts/{self._account_id}"
@@ -125,7 +183,7 @@ class CloudflareReranker:
         payload = {
             "query": query,
             "contexts": [{"text": c.content_md} for c in candidates[:20]],
-            "top_k": top_k,
+            "top_k": min(len(candidates), 16),
         }
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -136,7 +194,10 @@ class CloudflareReranker:
                 )
             if resp.status_code == 429:
                 self.trip_circuit()
-                return RetrievalResult(chunks=candidates[:top_k], reranker_skipped=True)
+                return RetrievalResult(
+                    chunks=deduplicate_vintage_chunks(candidates)[:top_k],
+                    reranker_skipped=True,
+                )
             resp.raise_for_status()
             data = resp.json()
             ranked_items = data.get("result", {}).get("response", [])
@@ -149,11 +210,35 @@ class CloudflareReranker:
                     )
                     scored.append(cand)
             if not scored:
-                return RetrievalResult(chunks=candidates[:top_k], reranker_skipped=True)
-            return RetrievalResult(chunks=scored[:top_k], reranker_skipped=False)
+                return RetrievalResult(
+                    chunks=deduplicate_vintage_chunks(candidates)[:top_k],
+                    reranker_skipped=True,
+                )
+            return RetrievalResult(
+                chunks=deduplicate_vintage_chunks(scored)[:top_k],
+                reranker_skipped=False,
+            )
         except (httpx.TimeoutException, httpx.HTTPError, KeyError, ValueError):
             self.trip_circuit()
-            return RetrievalResult(chunks=candidates[:top_k], reranker_skipped=True)
+            return RetrievalResult(
+                chunks=deduplicate_vintage_chunks(candidates)[:top_k],
+                reranker_skipped=True,
+            )
+
+
+def _select_with_mda_slots(
+    chunks: list[RetrievalCandidate],
+    *,
+    top_k: int,
+    reserve_mda_slots: int = 2,
+) -> list[RetrievalCandidate]:
+    """Reserve up to ``reserve_mda_slots`` for MDA exposure chunks when available."""
+    if reserve_mda_slots <= 0:
+        return chunks[:top_k]
+    mda = [c for c in chunks if c.section_code == "MDA"][:reserve_mda_slots]
+    mda_ids = {c.chunk_id for c in mda}
+    others = [c for c in chunks if c.chunk_id not in mda_ids][: max(0, top_k - len(mda))]
+    return (others + mda)[:top_k]
 
 
 async def hybrid_search_postgres(
@@ -163,12 +248,14 @@ async def hybrid_search_postgres(
     query_embedding: list[float],
     as_of_cutoff: datetime,
     cik: str | None = None,
+    domicile_country: str | None = None,
+    sector_role: str | None = None,
     prefer_section: str | None = None,
     reranker: CloudflareReranker | None = None,
     candidate_limit: int = 40,
     top_k: int = 8,
 ) -> RetrievalResult:
-    """Execute PIT-filtered dense + sparse search in Neon Postgres and fuse via RRF."""
+    """Execute PIT-filtered dense + multi-facet sparse search with vintage dedup."""
     vec_literal = "[" + ",".join(f"{x:.8f}" for x in query_embedding) + "]"
     cik_filter = "AND cik = %s" if cik else ""
     dense_params: list[object] = [as_of_cutoff]
@@ -184,7 +271,9 @@ async def hybrid_search_postgres(
         LIMIT %s
     """
 
-    sub_queries = decompose_query(query_text)
+    sub_queries, _ = plan_query_facets(
+        query_text, domicile_country=domicile_country, sector_role=sector_role
+    )
     by_id: dict[str, RetrievalCandidate] = {}
     all_sparse_ids: list[str] = []
 
@@ -242,13 +331,22 @@ async def hybrid_search_postgres(
         section_by_id={cid: cand.section_code for cid, cand in by_id.items()},
         prefer_section=prefer_section,
     )
-    rrf_candidates = [
-        by_id[cid].model_copy(update={"rrf_score": round(score, 6)})
-        for cid, score in fused[:20]
-    ]
+    rrf_candidates = deduplicate_vintage_chunks(
+        [
+            by_id[cid].model_copy(update={"rrf_score": round(score, 6)})
+            for cid, score in fused[:24]
+        ]
+    )
     if reranker is None:
-        return RetrievalResult(chunks=rrf_candidates[:top_k], reranker_skipped=True)
-    return await reranker.rerank(query_text, rrf_candidates, top_k=top_k)
+        return RetrievalResult(
+            chunks=_select_with_mda_slots(rrf_candidates, top_k=top_k),
+            reranker_skipped=True,
+        )
+    reranked = await reranker.rerank(query_text, rrf_candidates, top_k=top_k + 4)
+    return RetrievalResult(
+        chunks=_select_with_mda_slots(reranked.chunks, top_k=top_k),
+        reranker_skipped=reranked.reranker_skipped,
+    )
 
 
 async def fts_only_search_postgres(
@@ -257,12 +355,16 @@ async def fts_only_search_postgres(
     query_text: str,
     as_of_cutoff: datetime,
     cik: str | None = None,
+    domicile_country: str | None = None,
+    sector_role: str | None = None,
     prefer_section: str | None = None,
     top_k: int = 8,
 ) -> RetrievalResult:
     """Degraded PIT-filtered multi-query FTS search when query embedding hits quota."""
     cik_filter = "AND cik = %s" if cik else ""
-    sub_queries = decompose_query(query_text)
+    sub_queries, _ = plan_query_facets(
+        query_text, domicile_country=domicile_country, sector_role=sector_role
+    )
     by_id: dict[str, RetrievalCandidate] = {}
     ranked_lists: list[list[str]] = []
 
@@ -309,8 +411,12 @@ async def fts_only_search_postgres(
             if cand.section_code == prefer_section:
                 scores[cid] = scores.get(cid, 0.0) + 0.015
 
-    ordered_ids = [cid for cid, _ in sorted(scores.items(), key=lambda x: x[1], reverse=True)]
+    ordered = [
+        by_id[cid].model_copy(update={"rrf_score": round(sc, 6)})
+        for cid, sc in sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    ]
+    deduped = deduplicate_vintage_chunks(ordered)
     return RetrievalResult(
-        chunks=[by_id[cid] for cid in ordered_ids[:top_k]],
+        chunks=_select_with_mda_slots(deduped, top_k=top_k),
         reranker_skipped=True,
     )

@@ -297,3 +297,45 @@ def test_query_decomposition_and_claim_first_hydration_dedup() -> None:
     assert ans.claims[1].citation_markers == [1]
     assert ans.claims[0].citations[0].filing_date == date(2026, 4, 16)
     assert ans.claims[0].citations[0].form_type == "20-F"
+
+
+def test_entailment_gate_drops_mismatched_ip_tax_citations() -> None:
+    from datetime import date
+
+    from sec_research_copilot.contracts.models import SynthesizedClaim
+    from sec_research_copilot.rag.retrieval import RetrievalCandidate
+    from sec_research_copilot.rag.synthesizer import hydrate_and_render_claims
+
+    cands = [
+        RetrievalCandidate(
+            chunk_id="0001628280-26-025362#RISK_FACTORS#0022",
+            cik="0001046179",
+            accession_number="0001628280-26-025362",
+            form_type="20-F",
+            filing_date=date(2026, 4, 16),
+            section_code="RISK_FACTORS",
+            content_md="Loss of tax benefits, termination of tax incentives, and goodwill damages.",
+        )
+    ]
+    ans = hydrate_and_render_claims(
+        synthesized_claims=[
+            SynthesizedClaim(
+                theme="Regulatory",
+                statement="TSMC notified U.S. authorities in October 2024 about chip diversion.",
+                materiality="HIGH",
+                novelty="NEW",
+                chunk_ids=["0001628280-26-025362#RISK_FACTORS#0022"],
+            )
+        ],
+        candidates=cands,
+        xbrl_claims=[],
+        has_risk_diff_changes=True,
+        gold_nums=[],
+        calc_nums=[],
+        as_of_cutoff=None,
+        route_taken="gemini",
+        provider_errors={},
+        enforce_entailment=True,
+    )
+    assert ans.abstained is True
+    assert ans.claims == []

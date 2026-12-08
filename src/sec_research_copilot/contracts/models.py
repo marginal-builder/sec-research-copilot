@@ -50,6 +50,8 @@ class UniverseIssuer(BaseModel):
     ticker: str
     security_type: Literal["COMMON", "ADR", "NY_REGISTRY_SHARE"]
     supply_chain_layer: str
+    domicile_country: str = "United States"
+    sector_role: str = ""
     forms: list[str]
     xbrl_taxonomy: Literal["us-gaap", "ifrs-full"]
     native_currency: str
@@ -86,6 +88,7 @@ class ClaimWithCitation(BaseModel):
     citations: list[CitationRef] = Field(min_length=1)
     theme: str | None = None
     materiality: Literal["HIGH", "MEDIUM", "LOW"] | None = None
+    materiality_rationale: str | None = None
     novelty: Literal["NEW", "MODIFIED", "RECURRING", "UNSPECIFIED"] | None = None
     citation_markers: list[int] = Field(default_factory=list)
 
@@ -96,6 +99,7 @@ class SynthesizedClaim(BaseModel):
     theme: str
     statement: str
     materiality: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
+    materiality_rationale: str | None = None
     novelty: Literal["NEW", "MODIFIED", "RECURRING", "UNSPECIFIED"] = "UNSPECIFIED"
     chunk_ids: list[str] = Field(min_length=1)
 

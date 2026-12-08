@@ -15,6 +15,7 @@ from sec_research_copilot.contracts.models import normalize_as_of_cutoff
 from sec_research_copilot.rag.guardrails import GroqPromptGuard
 from sec_research_copilot.rag.retrieval import RetrievalCandidate
 from sec_research_copilot.rag.synthesizer import MultiProviderSynthesizer, run_grounded_pipeline
+from sec_research_copilot.rag.verifier import extract_best_supporting_span
 from sec_research_copilot.transform.risk_diffs import compute_risk_diff
 
 
@@ -160,9 +161,20 @@ async def run_offline_evals(
 
         if ans.abstained == case.expected_abstain:
             if case.expected_chunk_id and not ans.abstained:
-                cited = {c.chunk_id for cl in ans.claims for c in cl.citations}
-                if case.expected_chunk_id in cited:
-                    passed += 1
+                cited_map = {c.chunk_id: c for cl in ans.claims for c in cl.citations}
+                if case.expected_chunk_id in cited_map:
+                    # Also verify claim-to-span entailment against the seeded chunk.
+                    cand_map = {c.chunk_id: c.content_md for c in candidates}
+                    entailed_all = all(
+                        extract_best_supporting_span(
+                            cl.statement, cand_map[c.chunk_id]
+                        )[2]
+                        for cl in ans.claims
+                        for c in cl.citations
+                        if c.chunk_id in cand_map
+                    )
+                    if entailed_all:
+                        passed += 1
             else:
                 passed += 1
 
