@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --all-extras
+      - name: Lint (ruff)
+        run: uv run ruff check src tests
+      - name: Typecheck (mypy)
+        run: uv run mypy src
+      - name: Test (pytest)
+        run: uv run pytest -q
+      - name: Offline Golden Eval Gate
+        run: uv run python -m sec_research_copilot.evals.runner
+      - name: Docker build and 512m memory smoke check
+        run: |
+          docker build -t sec-research-copilot:ci .
+          CID=$(docker run -d --memory=512m --cpus=1 -p 8000:8000 sec-research-copilot:ci)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://localhost:8000/healthz; then
+              echo ""
+              docker stats --no-stream "$CID"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$CID"
+          exit 1

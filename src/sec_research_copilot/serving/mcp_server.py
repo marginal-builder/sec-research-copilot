@@ -1,0 +1,50 @@
+"""Stateless MCP Streamable HTTP server exposing Phase 1 tools only."""
+
+from __future__ import annotations
+
+from mcp.server import MCPServer
+
+from sec_research_copilot.serving.orchestrator import CopilotOrchestrator
+
+
+def create_mcp_server(orchestrator: CopilotOrchestrator) -> MCPServer:
+    """Create the Phase 1 MCP server (omits Phase 2 graph tools from tools/list)."""
+    mcp = MCPServer(
+        name="sec-research-copilot",
+        version="1.0.0",
+        instructions=(
+            "Point-in-time SEC filing analyst and XBRL fundamental verifier. "
+            "Research only, not investment advice."
+        ),
+    )
+
+    @mcp.tool()
+    async def get_pit_fundamentals(
+        ticker: str,
+        as_of_date: str | None = None,
+    ) -> dict[str, object]:
+        """Fetch point-in-time XBRL fundamentals for an issuer as of an optional UTC cutoff."""
+        return await orchestrator.get_pit_fundamentals(ticker=ticker, as_of_date=as_of_date)
+
+    @mcp.tool()
+    async def search_sec_filings(
+        query: str,
+        ticker: str | None = None,
+        as_of_date: str | None = None,
+    ) -> dict[str, object]:
+        """Search SEC filings with strict point-in-time cutoff and verbatim citations."""
+        result = await orchestrator.answer_query(
+            query=query, ticker=ticker, as_of_date=as_of_date
+        )
+        return result.model_dump(mode="json")
+
+    @mcp.tool()
+    async def get_risk_factor_diff(
+        ticker: str,
+        as_of_date: str | None = None,
+    ) -> dict[str, object]:
+        """Compare consecutive Risk Factor disclosures for an issuer."""
+        report = await orchestrator.get_risk_factor_diff(ticker=ticker, as_of_date=as_of_date)
+        return report.model_dump(mode="json")
+
+    return mcp

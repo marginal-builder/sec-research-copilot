@@ -1,0 +1,408 @@
+"""Idempotent CLI entrypoint for Milestone 1 Bronze -> Silver -> Gold ingestion."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from datetime import date
+from pathlib import Path
+
+import httpx
+import psycopg
+
+from sec_research_copilot.contracts.config import Settings
+from sec_research_copilot.contracts.models import load_universe
+from sec_research_copilot.ingest.bronze import (
+    BronzeStore,
+    companyfacts_key,
+    filing_key,
+    fx_key,
+    sha256_bytes,
+    submissions_key,
+)
+from sec_research_copilot.ingest.edgar import (
+    EdgarTokenBucketThrottler,
+    build_edgar_headers,
+    fetch_companyfacts,
+    fetch_submissions_with_overflow,
+    merge_submissions_filings,
+)
+from sec_research_copilot.ingest.fx import fred_csv_url, parse_fred_h10_csv
+from sec_research_copilot.rag.embedder import (
+    EMBEDDING_DIMS,
+    EMBEDDING_MODEL_ID,
+    GeminiEmbedder,
+)
+from sec_research_copilot.transform.chunker import CHUNKING_VERSION, chunk_section_markdown
+from sec_research_copilot.transform.migrations import apply_migrations
+from sec_research_copilot.transform.pit import resolve_pit_fundamentals
+from sec_research_copilot.transform.risk_diffs import compute_risk_diff
+from sec_research_copilot.transform.sections import (
+    extract_sections_from_markdown,
+    html_to_markdown,
+)
+from sec_research_copilot.transform.xbrl import extract_silver_xbrl_facts, load_xbrl_crosswalk
+
+
+async def run_unstructured_backfill(
+    *,
+    conn: psycopg.Connection[tuple[str, ...]],
+    cik: str,
+    ticker: str,
+    form_type: str,
+    accession_number: str,
+    filed_at_utc: date | object,
+    filing_html: bytes,
+    primary_doc: str,
+    bronze: BronzeStore,
+    embedder: GeminiEmbedder | None,
+    is_fpi: bool = False,
+) -> dict[str, int]:
+    """Store sanitized Bronze HTML, extract sections/chunks/diffs, and resume embeddings."""
+    from datetime import datetime as _dt
+
+    filed_dt = filed_at_utc if isinstance(filed_at_utc, _dt) else _dt.now()
+    b_key = filing_key(cik, form_type, filed_dt.year, accession_number, primary_doc)
+    bronze.put_if_changed(
+        feed_type="edgar_filing_html",
+        cik=cik,
+        object_key=b_key,
+        raw_bytes=filing_html,
+    )
+    md = html_to_markdown(filing_html.decode("utf-8", errors="replace"))
+    sections = extract_sections_from_markdown(md, form_type)
+
+    chunks = []
+    risk_md = ""
+    for sec in sections:
+        if sec.section_code == "RISK_FACTORS":
+            risk_md = sec.content_md
+        chunks.extend(
+            chunk_section_markdown(
+                cik=cik,
+                accession_number=accession_number,
+                form_type=form_type,
+                filed_at_utc=filed_dt,
+                filing_date=filed_dt.date(),
+                section_code=sec.section_code,
+                section_heading=sec.heading,
+                content_md=sec.content_md,
+            )
+        )
+
+    embedded_count = 0
+    if chunks and embedder is not None:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT chunk_id FROM gold_filing_chunks WHERE accession_number = %s",
+                (accession_number,),
+            )
+            existing_ids = {str(r[0]) for r in cur.fetchall()}
+            pending = [c for c in chunks if c.chunk_id not in existing_ids]
+            if pending:
+                vectors = await embedder.embed_documents([c.content_md for c in pending])
+                for chunk, vec in zip(pending, vectors, strict=True):
+                    vec_literal = "[" + ",".join(f"{x:.8f}" for x in vec) + "]"
+                    cur.execute(
+                        """
+                        INSERT INTO gold_filing_chunks (
+                            chunk_id, cik, accession_number, form_type, filed_at_utc,
+                            filing_date, section_code, chunk_index, content_md, token_count,
+                            embedding, embedding_model_id, embedding_dims, chunking_version
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, %s, %s, %s)
+                        ON CONFLICT (chunk_id) DO NOTHING
+                        """,
+                        (
+                            chunk.chunk_id,
+                            chunk.cik,
+                            chunk.accession_number,
+                            chunk.form_type,
+                            chunk.filed_at_utc,
+                            chunk.filing_date,
+                            chunk.section_code,
+                            chunk.chunk_index,
+                            chunk.content_md,
+                            chunk.token_count,
+                            vec_literal,
+                            EMBEDDING_MODEL_ID,
+                            EMBEDDING_DIMS,
+                            CHUNKING_VERSION,
+                        ),
+                    )
+                    embedded_count += 1
+
+    if risk_md:
+        diff = compute_risk_diff(
+            cik=cik,
+            ticker=ticker,
+            form_type=form_type,
+            current_accession=accession_number,
+            current_markdown=risk_md,
+            is_fpi=is_fpi,
+        )
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO gold_risk_diffs (
+                    diff_id, cik, ticker, current_accession, prior_accession,
+                    form_type, filed_at_utc, diff_mode, items_json
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (cik, current_accession) DO UPDATE SET
+                    diff_mode = EXCLUDED.diff_mode,
+                    items_json = EXCLUDED.items_json
+                """,
+                (
+                    f"{cik}:{accession_number}",
+                    cik.zfill(10),
+                    ticker,
+                    accession_number,
+                    diff.prior_accession,
+                    form_type,
+                    filed_dt,
+                    diff.diff_mode.value,
+                    json.dumps([i.model_dump(mode="json") for i in diff.items]),
+                ),
+            )
+
+    return {"chunks": len(chunks), "embedded": embedded_count}
+
+
+async def run_milestone1_pipeline(
+    *,
+    tickers: list[str],
+    user_agent: str,
+    settings: Settings,
+    bronze_dir: Path = Path(".scratch/bronze"),
+) -> dict[str, int]:
+    """Run idempotent migrations + EDGAR/FX Bronze -> Silver -> Gold ingest."""
+    if not settings.direct_database_url:
+        raise RuntimeError("DIRECT_DATABASE_URL must be set to run Milestone 1 pipeline.")
+
+    apply_migrations(settings.direct_database_url)
+    universe = {i.ticker.upper(): i for i in load_universe(Path("config/universe.yaml"))}
+    selected = [universe[t.upper()] for t in tickers]
+    crosswalk = load_xbrl_crosswalk(Path("config/xbrl_crosswalk.yaml"))
+    bronze = BronzeStore(root_dir=bronze_dir)
+    throttler = EdgarTokenBucketThrottler()
+    today = date.today()
+
+    fx_rows = []
+    async with httpx.AsyncClient(timeout=30.0) as fx_client:
+        for series_id in ("DEXUSEU", "DEXTAUS"):
+            resp = await fx_client.get(fred_csv_url(series_id))
+            resp.raise_for_status()
+            raw_csv = resp.content
+            bronze.put_if_changed(
+                feed_type=f"fred_{series_id.lower()}",
+                cik=None,
+                object_key=fx_key(today, series_id, sha256_bytes(raw_csv)),
+                raw_bytes=raw_csv,
+            )
+            fx_rows.extend(parse_fred_h10_csv(resp.text, series_id))
+
+    silver_count = 0
+    gold_count = 0
+
+    async with httpx.AsyncClient(headers=build_edgar_headers(user_agent), timeout=30.0) as client:
+        with psycopg.connect(settings.direct_database_url, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                for fx in fx_rows:
+                    cur.execute(
+                        """
+                        INSERT INTO silver_fx_rates (
+                            currency_pair, rate_date, raw_quote, quote_convention,
+                            usd_per_native_unit, fx_source, is_carry_forward
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (currency_pair, rate_date) DO UPDATE SET
+                            raw_quote = EXCLUDED.raw_quote,
+                            usd_per_native_unit = EXCLUDED.usd_per_native_unit,
+                            fx_source = EXCLUDED.fx_source,
+                            is_carry_forward = EXCLUDED.is_carry_forward
+                        """,
+                        (
+                            fx.currency_pair,
+                            fx.rate_date,
+                            fx.raw_quote,
+                            fx.quote_convention,
+                            fx.usd_per_native_unit,
+                            fx.fx_source,
+                            fx.is_carry_forward,
+                        ),
+                    )
+
+                for issuer in selected:
+                    cur.execute(
+                        """
+                        INSERT INTO gold_company_dim (
+                            cik, ticker, security_type, legal_name, supply_chain_layer,
+                            xbrl_taxonomy, native_currency, effective_from, effective_to
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, DATE '1900-01-01', NULL)
+                        ON CONFLICT (cik, ticker, effective_from) DO UPDATE SET
+                            legal_name = EXCLUDED.legal_name,
+                            supply_chain_layer = EXCLUDED.supply_chain_layer
+                        """,
+                        (
+                            issuer.cik,
+                            issuer.ticker,
+                            issuer.security_type,
+                            issuer.legal_name,
+                            issuer.supply_chain_layer,
+                            issuer.xbrl_taxonomy,
+                            issuer.native_currency,
+                        ),
+                    )
+
+                    submissions = await fetch_submissions_with_overflow(
+                        client, issuer.cik, throttler
+                    )
+                    sub_bytes = json.dumps(submissions).encode("utf-8")
+                    bronze.put_if_changed(
+                        feed_type="edgar_submissions",
+                        cik=issuer.cik,
+                        object_key=submissions_key(issuer.cik, sha256_bytes(sub_bytes)),
+                        raw_bytes=sub_bytes,
+                    )
+
+                    companyfacts = await fetch_companyfacts(client, issuer.cik, throttler)
+                    cf_bytes = json.dumps(companyfacts).encode("utf-8")
+                    bronze.put_if_changed(
+                        feed_type="edgar_companyfacts",
+                        cik=issuer.cik,
+                        object_key=companyfacts_key(issuer.cik, sha256_bytes(cf_bytes)),
+                        raw_bytes=cf_bytes,
+                    )
+
+                    acc_map = merge_submissions_filings(submissions)
+                    silver_facts = extract_silver_xbrl_facts(
+                        issuer=issuer,
+                        companyfacts=companyfacts,
+                        acceptance_map=acc_map,
+                        crosswalk=crosswalk,
+                        fx_rates=fx_rows,
+                    )
+                    for sf in silver_facts:
+                        cur.execute(
+                            """
+                            INSERT INTO silver_xbrl_facts (
+                                cik, accession_number, form_type, filed_at_utc, canonical_kpi,
+                                source_concept, taxonomy, period_start_date, period_end_date,
+                                fiscal_year, fiscal_period, frame, native_value, native_currency,
+                                fx_rate_date, fx_source, fx_conversion_method, usd_value
+                            ) VALUES (
+                                %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                %s, %s, %s, %s, %s, %s, %s, %s, %s
+                            )
+                            ON CONFLICT (
+                                cik, accession_number, canonical_kpi,
+                                period_start_date, period_end_date
+                            ) DO UPDATE SET
+                                native_value = EXCLUDED.native_value,
+                                usd_value = EXCLUDED.usd_value,
+                                fx_rate_date = EXCLUDED.fx_rate_date,
+                                fx_source = EXCLUDED.fx_source
+                            """,
+                            (
+                                sf.cik,
+                                sf.accession_number,
+                                sf.form_type,
+                                sf.filed_at_utc,
+                                sf.canonical_kpi,
+                                sf.source_concept,
+                                sf.taxonomy,
+                                sf.period_start_date,
+                                sf.period_end_date,
+                                sf.fiscal_year,
+                                sf.fiscal_period,
+                                sf.frame,
+                                sf.native_value,
+                                sf.native_currency,
+                                sf.fx_rate_date,
+                                sf.fx_source,
+                                sf.fx_conversion_method,
+                                sf.usd_value,
+                            ),
+                        )
+                    silver_count += len(silver_facts)
+
+                    gold_facts = resolve_pit_fundamentals(silver_facts)
+                    for gf in gold_facts:
+                        cur.execute(
+                            """
+                            INSERT INTO gold_fundamentals_pit (
+                                cik, canonical_kpi, period_start_date, period_end_date,
+                                accession_number, form_type, filed_at_utc, fiscal_year,
+                                fiscal_period, native_value, native_currency, fx_rate_date,
+                                fx_source, fx_conversion_method, usd_value
+                            ) VALUES (
+                                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                            )
+                            ON CONFLICT (
+                                cik, canonical_kpi, period_start_date,
+                                period_end_date, accession_number
+                            ) DO UPDATE SET
+                                native_value = EXCLUDED.native_value,
+                                usd_value = EXCLUDED.usd_value
+                            """,
+                            (
+                                gf.cik,
+                                gf.canonical_kpi,
+                                gf.period_start_date,
+                                gf.period_end_date,
+                                gf.accession_number,
+                                gf.form_type,
+                                gf.filed_at_utc,
+                                gf.fiscal_year,
+                                gf.fiscal_period,
+                                gf.native_value,
+                                gf.native_currency,
+                                gf.fx_rate_date,
+                                gf.fx_source,
+                                gf.fx_conversion_method,
+                                gf.usd_value,
+                            ),
+                        )
+                    gold_count += len(gold_facts)
+
+                for rec in bronze.manifest:
+                    cur.execute(
+                        """
+                        INSERT INTO ops_bronze_manifest (
+                            object_key, feed_type, cik, sha256, byte_size, fetched_at_utc
+                        ) VALUES (%s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (object_key) DO NOTHING
+                        """,
+                        (
+                            rec.object_key,
+                            rec.feed_type,
+                            rec.cik,
+                            rec.sha256,
+                            rec.byte_size,
+                            rec.fetched_at_utc,
+                        ),
+                    )
+
+    return {"silver_facts": silver_count, "gold_facts": gold_count}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run Milestone 1 Bronze->Silver->Gold pipeline")
+    parser.add_argument("--tickers", nargs="+", default=["NVDA", "TSM"])
+    parser.add_argument(
+        "--user-agent",
+        default="SECEarningsCopilot dev@example.com",
+        help="SEC EDGAR Fair Access User-Agent",
+    )
+    args = parser.parse_args()
+    counts = asyncio.run(
+        run_milestone1_pipeline(
+            tickers=args.tickers,
+            user_agent=args.user_agent,
+            settings=Settings(),
+        )
+    )
+    print(f"Milestone 1 ingest complete: {counts}")
+
+
+if __name__ == "__main__":
+    main()

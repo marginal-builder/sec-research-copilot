@@ -1,0 +1,106 @@
+"""Milestone 3 tests for grounded synthesis, SSE, BYO-Token, UI, flagging, and evals."""
+
+import asyncio
+
+from fastapi.testclient import TestClient
+
+from sec_research_copilot.contracts.config import Settings
+from sec_research_copilot.evals.runner import run_offline_evals
+from sec_research_copilot.serving.app import create_app
+
+
+def test_offline_golden_eval_suite_passes_100_percent() -> None:
+    summary = asyncio.run(run_offline_evals())
+    assert summary.total >= 12
+    assert summary.passed == summary.total
+    assert summary.pit_leakage_count == 0
+    assert summary.injection_blocked == summary.injection_total
+
+
+def test_query_stream_sse_headers_and_ui_xss_guardrails() -> None:
+    app = create_app(Settings(database_url=None))
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/readyz").status_code == 503
+
+        ui_resp = client.get("/")
+        assert ui_resp.status_code == 200
+        assert "fetch(\"/api/v1/query/stream\"" in ui_resp.text
+        assert "escapeHtml" in ui_resp.text
+        assert "verification_failed" in ui_resp.text
+        assert "X-Tiingo-Token" in ui_resp.text
+
+        sse_resp = client.post(
+            "/api/v1/query/stream",
+            json={"query": "What was NVDA FY2025 revenue?", "ticker": "NVDA"},
+        )
+        assert sse_resp.status_code == 200
+        assert sse_resp.headers.get("cache-control") == "no-cache"
+        assert sse_resp.headers.get("x-accel-buffering") == "no"
+        assert ": ping" in sse_resp.text
+        assert "event: answer" in sse_resp.text
+
+        a2a_sse = client.post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "s1",
+                "method": "SendStreamingMessage",
+                "params": {"message": {"role": "ROLE_USER", "parts": [{"text": "NVDA revenue?"}]}},
+            },
+        )
+        assert a2a_sse.status_code == 200
+        assert a2a_sse.headers.get("a2a-version") == "1.0"
+        assert ": keep-alive" in a2a_sse.text
+
+
+def test_shocks_byo_ohlcv_and_rate_limited_pii_flagging() -> None:
+    app = create_app(Settings(database_url=None))
+    with TestClient(app) as client:
+        shocks = client.get("/api/v1/shocks/NVDA")
+        assert shocks.status_code == 200
+        assert shocks.json()["mode"] == "public_demo_derived_only"
+
+        # Public Demo Mode blocks raw OHLCV without X-Tiingo-Token (or empty header).
+        ohlcv = client.get("/api/v1/ohlcv/NVDA")
+        assert ohlcv.status_code == 401
+        ohlcv_empty = client.get("/api/v1/ohlcv/NVDA", headers={"X-Tiingo-Token": "   "})
+        assert ohlcv_empty.status_code == 401
+
+        # Flagging scrubs PII/secrets and enforces <=15/day cap.
+        for idx in range(15):
+            r = client.post(
+                "/api/v1/flag",
+                json={
+                    "query": "test user@example.com X-Tiingo-Token=secret99",
+                    "answer": "ans",
+                    "reason": "bad",
+                },
+            )
+            assert r.status_code == 200
+            if idx == 0:
+                payload = r.json()["payload"]
+                assert "user@example.com" not in payload["query"]
+                assert "secret99" not in payload["query"]
+
+        capped = client.post(
+            "/api/v1/flag",
+            json={"query": "16th", "answer": "ans", "reason": "bad"},
+        )
+        assert capped.status_code == 429
+
+
+def test_eval_runner_negative_self_test(tmp_path) -> None:
+    bad_dataset = tmp_path / "bad_evals.jsonl"
+    bad_dataset.write_text(
+        '{"id":"neg_blank","category":"pit_valid","ticker":"NVDA","as_of_date":"2025-02-27",'
+        '"filed_at_utc":"2025-02-26T21:00:00Z","query":"NVDA revenue?",'
+        '"expected_abstain":false,"expected_chunk_id":null,"expected_mode":null}\n'
+        '{"id":"neg_mismatch","category":"pit_valid","ticker":"NVDA","as_of_date":"2025-02-27",'
+        '"filed_at_utc":"2025-02-26T21:00:00Z","query":"NVDA revenue?",'
+        '"expected_abstain":false,"expected_chunk_id":"wrong#MDA#9999","expected_mode":null}\n',
+        encoding="utf-8",
+    )
+    summary = asyncio.run(run_offline_evals(bad_dataset))
+    assert summary.total == 2
+    assert summary.passed == 0

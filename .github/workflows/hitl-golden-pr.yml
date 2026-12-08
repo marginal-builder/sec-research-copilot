@@ -1,0 +1,64 @@
+name: HITL Golden PR
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  open-golden-pr:
+    if: >-
+      (github.event.label.name == 'hitl:add-golden' || github.event.label.name == 'hitl:add-abstention') &&
+      (github.event.sender.author_association == 'OWNER' || github.event.sender.author_association == 'MEMBER' || github.event.sender.author_association == 'COLLABORATOR')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --no-dev
+      - name: Validate and append reviewed HITL case to evals/golden_dataset.jsonl
+        env:
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          LABEL_NAME: ${{ github.event.label.name }}
+        run: |
+          uv run python - <<'PY'
+          import json
+          import os
+          from sec_research_copilot.evals.runner import GoldenEvalCase
+
+          abstain = os.environ["LABEL_NAME"] == "hitl:add-abstention"
+          candidate = GoldenEvalCase(
+              id=f"hitl_{os.environ['ISSUE_NUM']}",
+              category="abstention" if abstain else "pit_valid",
+              ticker="NVDA",
+              as_of_date="2026-01-01",
+              filed_at_utc="2025-02-26T21:00:00Z",
+              query=os.environ["ISSUE_TITLE"].strip(),
+              expected_abstain=abstain,
+              expected_chunk_id=None,
+              expected_mode=None,
+          )
+          validated = GoldenEvalCase.model_validate_json(candidate.model_dump_json())
+          with open("evals/golden_dataset.jsonl", "a", encoding="utf-8") as f:
+              f.write(validated.model_dump_json() + "\n")
+          PY
+      - name: Create Pull Request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          BRANCH="hitl/issue-${ISSUE_NUM}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add evals/golden_dataset.jsonl
+          git commit -m "evals: add HITL case from issue #${ISSUE_NUM}"
+          git push origin "$BRANCH"
+          gh pr create --title "evals: add HITL case #${ISSUE_NUM}" --body "Generated from maintainer-labeled issue #${ISSUE_NUM}."

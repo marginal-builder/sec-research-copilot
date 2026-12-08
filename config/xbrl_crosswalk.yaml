@@ -1,0 +1,44 @@
+version: "1.0"
+canonical_kpis:
+  revenue:
+    us-gaap:
+      - "RevenueFromContractWithCustomerExcludingAssessedTax"
+      - "Revenues"
+      - "SalesRevenueNet"
+    ifrs-full:
+      - "Revenue"
+      - "RevenueFromContractsWithCustomers"
+  gross_profit:
+    us-gaap:
+      - "GrossProfit"
+    ifrs-full:
+      - "GrossProfit"
+  operating_income:
+    us-gaap:
+      - "OperatingIncomeLoss"
+    ifrs-full:
+      - "ProfitLossFromOperatingActivities"
+  net_income:
+    us-gaap:
+      - "NetIncomeLoss"
+    ifrs-full:
+      - "ProfitLoss"
+      - "ProfitLossAttributableToOwnersOfParent"
+  research_and_development:
+    us-gaap:
+      - "ResearchAndDevelopmentExpense"
+      - "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"
+    ifrs-full:
+      - "ResearchAndDevelopmentExpense"
+  capex:
+    us-gaap:
+      - "PaymentsToAcquirePropertyPlantAndEquipment"
+    ifrs-full:
+      - "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"
+  operating_cash_flow:
+    us-gaap:
+      - "NetCashProvidedByUsedInOperatingActivities"
+    ifrs-full:
+      - "CashFlowsFromUsedInOperatingActivities"
+  free_cash_flow:
+    derived: "operating_cash_flow - capex"

@@ -1,0 +1,46 @@
+name: Daily Ingest
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: edgar-ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --no-dev
+      - name: Run Milestone 1/2 Idempotent Ingest
+        id: run_ingest
+        continue-on-error: true
+        env:
+          DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          uv run python -m sec_research_copilot.ingest.run_pipeline \
+            --tickers ASML AMAT LRCX TSM MU INTC NVDA AMD AVGO QCOM MSFT AAPL AMZN GOOGL META \
+            --user-agent "SECEarningsCopilot ops@example.com"
+      - name: Deduplicated Ops Alert on Failure
+        if: steps.run_ingest.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OPEN_NUM=$(gh issue list --repo "${{ github.repository }}" --label "ops-ingest-failure" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$OPEN_NUM" ]; then
+            gh issue comment "$OPEN_NUM" --repo "${{ github.repository }}" --body "Daily ingest failed again on $(date -u +%Y-%m-%dT%H:%M:%SZ). Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            gh issue create --repo "${{ github.repository }}" --title "Ops: Daily Ingest Failure" --label "ops-ingest-failure" --body "Daily ingest failed on $(date -u +%Y-%m-%dT%H:%M:%SZ). Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
