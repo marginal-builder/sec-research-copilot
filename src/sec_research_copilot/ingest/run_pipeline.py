@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -38,7 +39,11 @@ from sec_research_copilot.rag.embedder import (
     EMBEDDING_MODEL_ID,
     GeminiEmbedder,
 )
-from sec_research_copilot.transform.chunker import CHUNKING_VERSION, chunk_section_markdown
+from sec_research_copilot.transform.chunker import (
+    CHUNKING_VERSION,
+    FilingChunk,
+    chunk_section_markdown,
+)
 from sec_research_copilot.transform.migrations import apply_migrations
 from sec_research_copilot.transform.pit import compute_adjusted_shocks, resolve_pit_fundamentals
 from sec_research_copilot.transform.risk_diffs import compute_risk_diff
@@ -132,47 +137,85 @@ async def run_unstructured_backfill(
 
     embedded_count = 0
     if chunks and embedder is not None:
+        chunks_by_sec: dict[str, list[FilingChunk]] = {}
+        for ch in chunks:
+            chunks_by_sec.setdefault(ch.section_code, []).append(ch)
+
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT chunk_id FROM gold_filing_chunks WHERE accession_number = %s",
-                (accession_number,),
-            )
-            existing_ids = {str(r[0]) for r in cur.fetchall()}
-            pending = [c for c in chunks if c.chunk_id not in existing_ids]
-            if pending:
-                for b_start in range(0, len(pending), 20):
-                    batch_chunks = pending[b_start : b_start + 20]
-                    vectors = await embedder.embed_documents([c.content_md for c in batch_chunks])
-                    cur.executemany(
-                        """
-                        INSERT INTO gold_filing_chunks (
-                            chunk_id, cik, accession_number, form_type, filed_at_utc,
-                            filing_date, section_code, chunk_index, content_md, token_count,
-                            embedding, embedding_model_id, embedding_dims, chunking_version
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, %s, %s, %s)
-                        ON CONFLICT (chunk_id) DO NOTHING
-                        """,
-                        [
-                            (
-                                chunk.chunk_id,
-                                chunk.cik,
-                                chunk.accession_number,
-                                chunk.form_type,
-                                chunk.filed_at_utc,
-                                chunk.filing_date,
-                                chunk.section_code,
-                                chunk.chunk_index,
-                                chunk.content_md,
-                                chunk.token_count,
-                                "[" + ",".join(f"{x:.8f}" for x in vec) + "]",
-                                EMBEDDING_MODEL_ID,
-                                EMBEDDING_DIMS,
-                                CHUNKING_VERSION,
-                            )
-                            for chunk, vec in zip(batch_chunks, vectors, strict=True)
-                        ],
+            for sec_code, sec_chunks in chunks_by_sec.items():
+                cur.execute(
+                    """
+                    SELECT chunk_id, chunking_version, parser_version
+                    FROM gold_filing_chunks
+                    WHERE accession_number = %s AND section_code = %s
+                    """,
+                    (accession_number, sec_code),
+                )
+                existing_rows = cur.fetchall()
+                existing_ids = {str(r[0]) for r in existing_rows}
+                target_ids = {c.chunk_id for c in sec_chunks}
+                target_parser = sec_chunks[0].parser_version
+                needs_replace = bool(existing_rows) and (
+                    any(
+                        str(r[1]) != CHUNKING_VERSION or str(r[2]) != target_parser
+                        for r in existing_rows
                     )
-                    embedded_count += len(batch_chunks)
+                    or bool(existing_ids - target_ids)
+                )
+
+                to_embed = sec_chunks if needs_replace else [
+                    c for c in sec_chunks if c.chunk_id not in existing_ids
+                ]
+                if not to_embed:
+                    continue
+
+                embedded_pairs: list[tuple[FilingChunk, list[float]]] = []
+                for b_start in range(0, len(to_embed), 20):
+                    batch_chunks = to_embed[b_start : b_start + 20]
+                    vectors = await embedder.embed_documents([c.content_md for c in batch_chunks])
+                    embedded_pairs.extend(zip(batch_chunks, vectors, strict=True))
+
+                if needs_replace:
+                    cur.execute(
+                        "DELETE FROM gold_filing_chunks "
+                        "WHERE accession_number = %s AND section_code = %s",
+                        (accession_number, sec_code),
+                    )
+
+                cur.executemany(
+                    """
+                    INSERT INTO gold_filing_chunks (
+                        chunk_id, cik, accession_number, form_type, filed_at_utc,
+                        filing_date, section_code, chunk_index, content_md, token_count,
+                        embedding, embedding_model_id, embedding_dims, chunking_version,
+                        parser_version
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, %s, %s, %s, %s
+                    )
+                    ON CONFLICT (chunk_id) DO NOTHING
+                    """,
+                    [
+                        (
+                            chunk.chunk_id,
+                            chunk.cik,
+                            chunk.accession_number,
+                            chunk.form_type,
+                            chunk.filed_at_utc,
+                            chunk.filing_date,
+                            chunk.section_code,
+                            chunk.chunk_index,
+                            chunk.content_md,
+                            chunk.token_count,
+                            "[" + ",".join(f"{x:.8f}" for x in vec) + "]",
+                            EMBEDDING_MODEL_ID,
+                            EMBEDDING_DIMS,
+                            CHUNKING_VERSION,
+                            chunk.parser_version,
+                        )
+                        for chunk, vec in embedded_pairs
+                    ],
+                )
+                embedded_count += len(embedded_pairs)
 
     if risk_md:
         diff = compute_risk_diff(
@@ -263,6 +306,7 @@ async def run_milestone1_pipeline(
     shock_count = 0
     chunk_count = 0
     embedded_count = 0
+    incomplete_count = 0
     embedder = (
         GeminiEmbedder(settings.gemini_api_key, min_batch_interval_seconds=2.0)
         if include_unstructured and settings.gemini_api_key
@@ -568,6 +612,7 @@ async def run_milestone1_pipeline(
                             )
                             chunk_count += res["chunks"]
                             embedded_count += res["embedded"]
+                            incomplete_count += res.get("incomplete_sections", 0)
 
                 for rec in bronze.manifest:
                     cur.execute(
@@ -594,6 +639,7 @@ async def run_milestone1_pipeline(
         "shocks": shock_count,
         "chunks": chunk_count,
         "embedded": embedded_count,
+        "incomplete_sections": incomplete_count,
         "bronze_uploaded": bronze.uploaded_count,
         "bronze_skipped": bronze.skipped_count,
     }
@@ -622,6 +668,15 @@ def main() -> None:
         )
     )
     print(f"Pipeline ingest complete: {counts}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write(f"### Daily Ingest Summary\n\n`{json.dumps(counts)}`\n")
+            if counts.get("incomplete_sections", 0) > 0:
+                fh.write(
+                    f"\n> **Warning:** {counts['incomplete_sections']} incomplete annual "
+                    "section(s) detected (< 3,000 chars).\n"
+                )
 
 
 if __name__ == "__main__":

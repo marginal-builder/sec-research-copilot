@@ -114,13 +114,17 @@ def extract_best_supporting_span(
     if not stmt_tokens or not body:
         return body[:240], 0.0, False
 
+    # Strip standalone inline page-number artifacts (e.g. "demand; 32 •purchasing")
+    cleaned_body = re.sub(r"\s+\b\d{1,3}\s+(?=[•▪◦●])", " ", body)
+    cleaned_body = re.sub(r"(?:^|\n)\s*\d{1,3}\s*(?=\n|$)", "\n", cleaned_body)
+
     raw_sentences = [
-        s.strip()
-        for s in re.split(r"(?<=[.!?])\s+|\n+", body)
-        if len(s.strip()) >= 20
+        re.sub(r"^[•▪◦●\-\s]+", "", s).strip()
+        for s in re.split(r"(?<=[.!?])\s+|\n+|;\s*|\s*[•▪◦●]\s*", cleaned_body)
+        if len(re.sub(r"^[•▪◦●\-\s]+", "", s).strip()) >= 20
     ]
     if not raw_sentences:
-        raw_sentences = [body]
+        raw_sentences = [cleaned_body]
 
     best_sent = raw_sentences[0]
     best_score = 0.0
@@ -129,10 +133,11 @@ def extract_best_supporting_span(
         if not sent_tokens:
             continue
         overlap = len(stmt_tokens & sent_tokens)
-        # Recall-weighted overlap + light Jaccard penalty for unrelated long sentences
+        # Balance statement recall with span-length normalization (precision + Jaccard)
         recall = overlap / len(stmt_tokens)
+        precision = overlap / len(sent_tokens)
         jaccard = overlap / len(stmt_tokens | sent_tokens)
-        score = 0.7 * recall + 0.3 * jaccard
+        score = 0.45 * recall + 0.35 * precision + 0.20 * jaccard
         if score > best_score:
             best_score = score
             best_sent = sent

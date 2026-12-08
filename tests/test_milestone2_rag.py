@@ -514,3 +514,22 @@ def test_edgartools_filing_parser_adapter_fallback_and_completeness() -> None:
     )
     assert issues_10k == ["RISK_FACTORS:5", "MDA:0"]
     assert check_section_completeness(nvda_secs, "10-Q", min_chars=3000) == []
+
+
+def test_bullet_aware_span_extraction_avoids_runon_lists() -> None:
+    from sec_research_copilot.rag.verifier import extract_best_supporting_span
+
+    chunk = (
+        "Our customers may alter orders due to: •changes in end-user demand; 32 "
+        "•purchasing decisions and macroeconomic uncertainty; "
+        "•product transitions across architectures. "
+        "Shortages of data centers, energy, and memory components could constrain "
+        "AI infrastructure."
+    )
+    stmt = "Shortages of data centers, energy, and memory components could constrain AI buildouts."
+    best, score, ok = extract_best_supporting_span(stmt, chunk)
+    assert ok is True
+    assert score >= 0.18
+    assert "memory components" in best.lower()
+    assert "32" not in best
+    assert "•" not in best

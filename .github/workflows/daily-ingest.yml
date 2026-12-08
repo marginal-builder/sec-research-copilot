@@ -40,9 +40,12 @@ jobs:
             --tickers ASML AMAT LRCX TSM MU INTC NVDA AMD AVGO QCOM MSFT AAPL AMZN GOOGL META \
             --include-tiingo \
             --include-unstructured \
-            --user-agent "${{ secrets.SEC_USER_AGENT || 'ResearchCopilot contact@sec-research-copilot.org' }}"
-      - name: Deduplicated Ops Alert on Failure
-        if: steps.run_ingest.outcome == 'failure'
+            --user-agent "${{ secrets.SEC_USER_AGENT || 'ResearchCopilot contact@sec-research-copilot.org' }}" | tee ingest.log
+          if grep -q "Incomplete annual sections" ingest.log; then
+            echo "INCOMPLETE_SECTIONS=true" >> "$GITHUB_ENV"
+          fi
+      - name: Deduplicated Ops Alert on Failure or Incomplete Sections
+        if: steps.run_ingest.outcome == 'failure' || env.INCOMPLETE_SECTIONS == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
