@@ -16,6 +16,7 @@ from sec_research_copilot.contracts.models import load_universe
 from sec_research_copilot.ingest.bronze import (
     BronzeStore,
     companyfacts_key,
+    create_s3_client,
     filing_key,
     fx_key,
     sha256_bytes,
@@ -192,9 +193,16 @@ async def run_milestone1_pipeline(
     universe = {i.ticker.upper(): i for i in load_universe(Path("config/universe.yaml"))}
     selected = [universe[t.upper()] for t in tickers]
     crosswalk = load_xbrl_crosswalk(Path("config/xbrl_crosswalk.yaml"))
-    bronze = BronzeStore(root_dir=bronze_dir)
+    bronze = BronzeStore(
+        root_dir=bronze_dir,
+        s3_client=create_s3_client(settings),
+        bucket_name=settings.bronze_bucket,
+    )
     throttler = EdgarTokenBucketThrottler()
     today = date.today()
+
+    with psycopg.connect(settings.direct_database_url, autocommit=True) as pre_conn:
+        bronze.preload_from_db(pre_conn)
 
     fx_rows = []
     async with httpx.AsyncClient(timeout=30.0) as fx_client:
@@ -532,6 +540,8 @@ async def run_milestone1_pipeline(
         "shocks": shock_count,
         "chunks": chunk_count,
         "embedded": embedded_count,
+        "bronze_uploaded": bronze.uploaded_count,
+        "bronze_skipped": bronze.skipped_count,
     }
 
 

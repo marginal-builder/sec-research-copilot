@@ -29,6 +29,12 @@ jobs:
         env:
           DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          AWS_ENDPOINT_URL_S3: ${{ secrets.AWS_ENDPOINT_URL_S3 }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          BRONZE_BUCKET: ${{ secrets.BRONZE_BUCKET || 'sec-research-bronze' }}
         run: |
           uv run python -m sec_research_copilot.ingest.run_pipeline \
             --tickers ASML AMAT LRCX TSM MU INTC NVDA AMD AVGO QCOM MSFT AAPL AMZN GOOGL META \

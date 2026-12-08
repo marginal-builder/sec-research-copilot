@@ -30,4 +30,4 @@ Date Frozen: December 8, 2026
 - `groq`: `OK (200)`
 - `cloudflare_ai`: `CONFIGURED`
 - `neon_pooled` / `neon_direct`: `OK` (`aged-bird-42152804`, `aws-us-east-1`, Postgres 18)
-- `neon_object_storage`: `SKIP` (`NEON_S3_ENDPOINT` unset; local Bronze + `ops_bronze_manifest` active)
+- `neon_object_storage`: `OK (sec-research-bronze)` (path-style SigV4 S3 + `ops_bronze_manifest`)

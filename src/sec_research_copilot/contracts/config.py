@@ -30,11 +30,23 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = None
     tiingo_api_key: str | None = None
 
+    aws_endpoint_url_s3: str | None = None
+    neon_s3_endpoint: str | None = None
+    aws_region: str = "us-east-1"
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    bronze_bucket: str = "sec-research-bronze"
+
     pool_min_size: int = 0
     pool_max_size: int = 5
     pool_max_idle_seconds: float = 120.0
     pool_max_lifetime_seconds: float = 1800.0
     pool_timeout_seconds: float = 20.0
+
+    @property
+    def s3_endpoint_url(self) -> str | None:
+        """Return configured Neon Object Storage S3 endpoint."""
+        return self.aws_endpoint_url_s3 or self.neon_s3_endpoint
 
 
 def redact_sensitive_headers(headers: Mapping[str, str]) -> dict[str, str]:

@@ -11,3 +11,7 @@ tests
 .env
 *.sqlite
 *.db
+node_modules/
+.neon/
+neon.ts
+package*.json

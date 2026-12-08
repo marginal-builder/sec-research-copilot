@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 
 import httpx
 import psycopg
 
 from sec_research_copilot.contracts.config import Settings
+from sec_research_copilot.ingest.bronze import create_s3_client
 from sec_research_copilot.ingest.edgar import build_edgar_headers
 from sec_research_copilot.ingest.fx import fred_csv_url
 
@@ -100,10 +100,16 @@ async def probe_gates(settings: Settings, user_agent: str) -> dict[str, str]:
         except psycopg.Error as exc:
             results[label] = f"FAIL ({exc})"
 
-    # 8. Neon Object Storage
-    results["neon_object_storage"] = (
-        "CONFIGURED" if os.getenv("NEON_S3_ENDPOINT") else "SKIP (NEON_S3_ENDPOINT unset)"
-    )
+    # 8. Neon Object Storage (path-style SigV4)
+    s3 = create_s3_client(settings)
+    if s3 is None:
+        results["neon_object_storage"] = "SKIP (AWS_ENDPOINT_URL_S3 / credentials unset)"
+    else:
+        try:
+            s3.head_bucket(Bucket=settings.bronze_bucket)
+            results["neon_object_storage"] = f"OK ({settings.bronze_bucket})"
+        except Exception as exc:
+            results["neon_object_storage"] = f"FAIL ({exc})"
     return results
 
 
