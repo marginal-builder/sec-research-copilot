@@ -38,7 +38,9 @@ jobs:
         run: |
           uv run python -m sec_research_copilot.ingest.run_pipeline \
             --tickers ASML AMAT LRCX TSM MU INTC NVDA AMD AVGO QCOM MSFT AAPL AMZN GOOGL META \
-            --user-agent "SECEarningsCopilot ops@example.com"
+            --include-tiingo \
+            --include-unstructured \
+            --user-agent "${{ secrets.SEC_USER_AGENT || 'ResearchCopilot contact@sec-research-copilot.org' }}"
       - name: Deduplicated Ops Alert on Failure
         if: steps.run_ingest.outcome == 'failure'
         env:
