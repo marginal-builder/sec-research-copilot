@@ -92,6 +92,7 @@ async def run_unstructured_backfill(
                 section_code=sec.section_code,
                 section_heading=sec.heading,
                 content_md=sec.content_md,
+                ticker=ticker,
             )
         )
 

@@ -91,6 +91,8 @@ class CitationAnswer(BaseModel):
     abstained: bool = False
     abstention_reason: str | None = None
     as_of_cutoff: datetime | None = None
+    route_taken: str | None = None
+    provider_errors: dict[str, str] = Field(default_factory=dict)
     compliance_notice: str = "Research only, not investment advice."
 
 

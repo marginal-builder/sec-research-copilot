@@ -22,8 +22,12 @@ def render_index_html() -> str:
     }
     .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
     .row { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
-    input, select, button { padding: 0.5rem; font-size: 0.95rem; }
-    #query-input { flex: 1; min-width: 240px; }
+    input, select, textarea, button { padding: 0.5rem; font-size: 0.95rem; }
+    #query-input { width: 100%; box-sizing: border-box; resize: vertical; }
+    .pill {
+      display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+      background: #eef2ff; color: #3730a3; font-size: 0.8rem; margin-bottom: 0.5rem;
+    }
     pre { white-space: pre-wrap; background: #f7f7f7; padding: 0.75rem; border-radius: 6px; }
     .muted { color: #555; font-size: 0.85rem; }
   </style>
@@ -38,12 +42,14 @@ def render_index_html() -> str:
 
     <form id="query-form" class="card">
       <div class="row">
-        <input
+        <textarea
           id="query-input"
-          type="text"
+          rows="2"
           placeholder="Ask a point-in-time SEC question..."
           required
-        />
+        ></textarea>
+      </div>
+      <div class="row">
         <input id="ticker-input" type="text" placeholder="Ticker (e.g. NVDA, TSM)" size="14" />
         <input id="as-of-input" type="date" aria-label="As-Of Cutoff Date" />
       </div>
@@ -133,7 +139,14 @@ def render_index_html() -> str:
             } else if (parsed.answer) {
               lastQuery = query;
               lastAnswer = parsed.answer;
-              answerBox.innerHTML = "<pre>" + escapeHtml(parsed.answer) + "</pre>";
+              const route = parsed.route_taken || "unknown";
+              const errs = parsed.provider_errors && Object.keys(parsed.provider_errors).length
+                ? " (" + Object.entries(parsed.provider_errors)
+                    .map(([k, v]) => k + ":" + v).join(", ") + ")"
+                : "";
+              answerBox.innerHTML =
+                "<div class='pill'>Synthesizer: " + escapeHtml(route + errs) + "</div>" +
+                "<pre>" + escapeHtml(parsed.answer) + "</pre>";
               (parsed.claims || []).forEach((claim) => {
                 (claim.citations || []).forEach((c) => {
                   const li = document.createElement("li");

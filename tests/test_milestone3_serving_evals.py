@@ -28,6 +28,8 @@ def test_query_stream_sse_headers_and_ui_xss_guardrails() -> None:
         assert "fetch(\"/api/v1/query/stream\"" in ui_resp.text
         assert "escapeHtml" in ui_resp.text
         assert "verification_failed" in ui_resp.text
+        assert "<textarea" in ui_resp.text
+        assert "Synthesizer:" in ui_resp.text
         assert "X-Tiingo-Token" in ui_resp.text
 
         sse_resp = client.post(
@@ -104,3 +106,58 @@ def test_eval_runner_negative_self_test(tmp_path) -> None:
     summary = asyncio.run(run_offline_evals(bad_dataset))
     assert summary.total == 2
     assert summary.passed == 0
+
+
+def test_quantitative_offline_fallback_computes_margin_over_risk_chunk() -> None:
+    from datetime import date
+
+    from sec_research_copilot.rag.guardrails import GroqPromptGuard
+    from sec_research_copilot.rag.retrieval import RetrievalCandidate
+    from sec_research_copilot.rag.synthesizer import MultiProviderSynthesizer, run_grounded_pipeline
+
+    synth = MultiProviderSynthesizer(
+        Settings(gemini_api_key=None, groq_api_key=None, openrouter_api_key=None)
+    )
+    ans, trace = asyncio.run(
+        run_grounded_pipeline(
+            query="What was NVDA revenue and gross margin?",
+            ticker="NVDA",
+            cik="0001045810",
+            as_of_cutoff=None,
+            allowed_tickers={"NVDA"},
+            candidates=[
+                RetrievalCandidate(
+                    chunk_id="acc#RISK_FACTORS#0001",
+                    cik="0001045810",
+                    accession_number="acc",
+                    filing_date=date(2026, 5, 20),
+                    section_code="RISK_FACTORS",
+                    content_md="Unrelated supply chain risk.",
+                )
+            ],
+            fundamentals=[
+                {
+                    "canonical_kpi": "revenue",
+                    "period_end_date": "2026-04-26",
+                    "filed_at_utc": "2026-05-20T20:00:00Z",
+                    "accession_number": "acc",
+                    "native_value": 44062000000.0,
+                    "native_currency": "USD",
+                },
+                {
+                    "canonical_kpi": "gross_profit",
+                    "period_end_date": "2026-04-26",
+                    "filed_at_utc": "2026-05-20T20:00:00Z",
+                    "accession_number": "acc",
+                    "native_value": 26850000000.0,
+                    "native_currency": "USD",
+                },
+            ],
+            guard=GroqPromptGuard(api_key=None),
+            synthesizer=synth,
+        )
+    )
+    assert ans.abstained is False
+    assert "44,062,000,000" in ans.answer
+    assert "computed gross_margin" in ans.answer
+    assert trace.route_taken == "deterministic_offline"

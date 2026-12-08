@@ -333,3 +333,33 @@ def test_20f_split_item3_risk_factors_and_asml_item5_variants() -> None:
     assert "EUV lithography subsystems" in asml_codes["RISK_FACTORS"].content_md
     assert "MDA" in asml_codes
     assert "EUR 28.3 billion" in asml_codes["MDA"].content_md
+
+
+def test_sentence_snapped_chunker_prefix_and_word_truncation() -> None:
+    from sec_research_copilot.rag.synthesizer import strip_json_fences
+    from sec_research_copilot.transform.chunker import truncate_at_word_boundary
+
+    prose = " ".join(f"Sentence number {i} discusses revenue growth." for i in range(40))
+    chunks = chunk_section_markdown(
+        cik="0001045810",
+        accession_number="0001045810-26-000052",
+        form_type="10-Q",
+        filed_at_utc=datetime(2026, 5, 20, 20, 0, 0, tzinfo=UTC),
+        filing_date=date(2026, 5, 20),
+        section_code="MDA",
+        section_heading="Item 2. MD&A",
+        content_md=prose,
+        ticker="NVDA",
+        prose_target_tokens=120,
+    )
+    assert len(chunks) >= 2
+    for c in chunks:
+        assert c.content_md.startswith("[NVDA | 10-Q | filed 2026-05-20 | MDA]\n")
+        body = c.content_md.split("\n", 1)[1]
+        assert body.startswith("Sentence number")
+
+    truncated = truncate_at_word_boundary("alpha beta gamma delta epsilon", max_chars=18)
+    assert truncated == "alpha beta gamma..."
+
+    fenced = '```json\n{"answer": "ok"}\n```'
+    assert strip_json_fences(fenced) == '{"answer": "ok"}'

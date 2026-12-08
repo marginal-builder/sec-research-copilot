@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -24,11 +25,13 @@ from sec_research_copilot.rag.guardrails import GroqPromptGuard
 from sec_research_copilot.rag.retrieval import (
     CloudflareReranker,
     RetrievalCandidate,
+    fts_only_search_postgres,
     hybrid_search_postgres,
 )
 from sec_research_copilot.rag.synthesizer import (
     MultiProviderSynthesizer,
     QueryTraceRecord,
+    is_quantitative_kpi_query,
     run_grounded_pipeline,
 )
 
@@ -97,6 +100,8 @@ class CopilotOrchestrator:
         reranker_skipped = False
         query_embedding: list[float] | None = None
         fundamentals: list[dict[str, Any]] = []
+        extra_errors: dict[str, str] = {}
+        prefer_section = "MDA" if is_quantitative_kpi_query(query) else None
 
         if pool is not None:
             if issuer is not None:
@@ -109,17 +114,40 @@ class CopilotOrchestrator:
 
             if self._settings.gemini_api_key:
                 embedder = GeminiEmbedder(self._settings.gemini_api_key)
-                query_embedding = await embedder.embed_query(query)
-                ret = await hybrid_search_postgres(
+                try:
+                    query_embedding = await embedder.embed_query(query)
+                    ret = await hybrid_search_postgres(
+                        pool,
+                        query_text=query,
+                        query_embedding=query_embedding,
+                        as_of_cutoff=effective_cutoff,
+                        cik=issuer.cik if issuer else None,
+                        prefer_section=prefer_section,
+                        reranker=self._reranker,
+                    )
+                    candidates = ret.chunks
+                    reranker_skipped = ret.reranker_skipped
+                except httpx.HTTPError as exc:
+                    extra_errors["embedder"] = type(exc).__name__
+                    ret = await fts_only_search_postgres(
+                        pool,
+                        query_text=query,
+                        as_of_cutoff=effective_cutoff,
+                        cik=issuer.cik if issuer else None,
+                        prefer_section=prefer_section,
+                    )
+                    candidates = ret.chunks
+                    reranker_skipped = True
+            else:
+                ret = await fts_only_search_postgres(
                     pool,
                     query_text=query,
-                    query_embedding=query_embedding,
                     as_of_cutoff=effective_cutoff,
                     cik=issuer.cik if issuer else None,
-                    reranker=self._reranker,
+                    prefer_section=prefer_section,
                 )
                 candidates = ret.chunks
-                reranker_skipped = ret.reranker_skipped
+                reranker_skipped = True
 
         answer, trace = await run_grounded_pipeline(
             query=query,
@@ -134,6 +162,7 @@ class CopilotOrchestrator:
             cache=self._cache,
             query_embedding=query_embedding,
             reranker_skipped=reranker_skipped,
+            extra_errors=extra_errors,
         )
         self._traces.append(trace)
         return answer

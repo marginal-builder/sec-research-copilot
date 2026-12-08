@@ -1,4 +1,4 @@
-"""Table-aware SEC filing chunker (500-token prose / 15% overlap; <=1,500-token tables)."""
+"""Table-aware SEC filing chunker with sentence-snapped prose and contextual headers."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from datetime import date, datetime
 
 from pydantic import BaseModel
 
-CHUNKING_VERSION = "v1"
+CHUNKING_VERSION = "v2"
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 class FilingChunk(BaseModel):
@@ -33,6 +34,17 @@ def estimate_tokens(text: str) -> int:
     if not words:
         return 0
     return max(1, math.ceil(len(words) * 1.3))
+
+
+def truncate_at_word_boundary(text: str, max_chars: int = 240) -> str:
+    """Truncate text cleanly at a word boundary and append ``...`` if shortened."""
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    clipped = cleaned[:max_chars].rsplit(" ", 1)[0].rstrip(",;:-")
+    if not clipped:
+        clipped = cleaned[:max_chars]
+    return f"{clipped}..."
 
 
 def _is_table_block(block: str) -> bool:
@@ -97,22 +109,44 @@ def _chunk_prose(
     target_tokens: int = 500,
     overlap_ratio: float = 0.15,
 ) -> list[str]:
-    words = prose_text.split()
-    if not words:
+    """Group prose by sentence boundaries with sentence-snapped overlap."""
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(prose_text.strip()) if s.strip()]
+    if not sentences:
         return []
-    max_words = max(1, int(target_tokens / 1.3))
-    overlap_words = max(1, int(max_words * overlap_ratio))
-    step = max(1, max_words - overlap_words)
 
-    out: list[str] = []
+    overlap_budget = max(1, int(target_tokens * overlap_ratio))
+    chunks: list[str] = []
     idx = 0
-    while idx < len(words):
-        window = words[idx : idx + max_words]
-        out.append(" ".join(window))
-        if idx + max_words >= len(words):
+
+    while idx < len(sentences):
+        window: list[str] = []
+        tokens = 0
+        end_idx = idx
+        while end_idx < len(sentences):
+            sent = sentences[end_idx]
+            sent_tokens = estimate_tokens(sent)
+            if window and tokens + sent_tokens > target_tokens:
+                break
+            window.append(sent)
+            tokens += sent_tokens
+            end_idx += 1
+
+        chunks.append(" ".join(window))
+        if end_idx >= len(sentences):
             break
-        idx += step
-    return out
+
+        # Snap overlap backward by whole sentences without exceeding overlap_budget.
+        ov_tokens = 0
+        next_idx = end_idx
+        while next_idx > idx + 1:
+            candidate_tokens = estimate_tokens(sentences[next_idx - 1])
+            if ov_tokens + candidate_tokens > overlap_budget:
+                break
+            ov_tokens += candidate_tokens
+            next_idx -= 1
+        idx = next_idx if next_idx > idx else end_idx
+
+    return chunks
 
 
 def chunk_section_markdown(
@@ -125,11 +159,17 @@ def chunk_section_markdown(
     section_code: str,
     section_heading: str,
     content_md: str,
+    ticker: str | None = None,
     prose_target_tokens: int = 500,
     prose_overlap_ratio: float = 0.15,
     table_max_tokens: int = 1500,
 ) -> list[FilingChunk]:
-    """Chunk section Markdown keeping tables atomic <= 1,500 tokens and splitting larger tables."""
+    """Chunk section Markdown with sentence-snapped prose and contextual chunk headers."""
+    entity_label = ticker.upper() if ticker else cik.zfill(10)
+    header_prefix = (
+        f"[{entity_label} | {form_type} | filed {filing_date.isoformat()} | {section_code}]"
+    )
+    prefix_tokens = estimate_tokens(header_prefix)
     blocks = [b.strip() for b in re.split(r"\n{2,}", content_md) if b.strip()]
     raw_chunks: list[str] = []
     prose_buffer: list[str] = []
@@ -139,7 +179,7 @@ def chunk_section_markdown(
             raw_chunks.extend(
                 _chunk_prose(
                     "\n\n".join(prose_buffer),
-                    target_tokens=prose_target_tokens,
+                    target_tokens=max(50, prose_target_tokens - prefix_tokens),
                     overlap_ratio=prose_overlap_ratio,
                 )
             )
@@ -148,30 +188,37 @@ def chunk_section_markdown(
     for i, block in enumerate(blocks):
         if _is_table_block(block):
             flush_prose()
-            if estimate_tokens(block) <= table_max_tokens:
+            if estimate_tokens(block) + prefix_tokens <= table_max_tokens:
                 raw_chunks.append(block)
             else:
                 preamble = _extract_table_preamble(blocks[:i], section_heading)
                 raw_chunks.extend(
-                    _split_oversized_table(block, preamble, max_tokens=table_max_tokens)
+                    _split_oversized_table(
+                        block,
+                        preamble,
+                        max_tokens=max(100, table_max_tokens - prefix_tokens),
+                    )
                 )
         else:
             prose_buffer.append(block)
 
     flush_prose()
 
-    return [
-        FilingChunk(
-            chunk_id=f"{accession_number}#{section_code}#{idx:04d}",
-            cik=cik.zfill(10),
-            accession_number=accession_number,
-            form_type=form_type,
-            filed_at_utc=filed_at_utc,
-            filing_date=filing_date,
-            section_code=section_code,
-            chunk_index=idx,
-            content_md=text,
-            token_count=estimate_tokens(text),
+    out: list[FilingChunk] = []
+    for idx, text in enumerate(raw_chunks):
+        contextualized = f"{header_prefix}\n{text}"
+        out.append(
+            FilingChunk(
+                chunk_id=f"{accession_number}#{section_code}#{idx:04d}",
+                cik=cik.zfill(10),
+                accession_number=accession_number,
+                form_type=form_type,
+                filed_at_utc=filed_at_utc,
+                filing_date=filing_date,
+                section_code=section_code,
+                chunk_index=idx,
+                content_md=contextualized,
+                token_count=estimate_tokens(contextualized),
+            )
         )
-        for idx, text in enumerate(raw_chunks)
-    ]
+    return out
