@@ -12,6 +12,30 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
+from sec_research_copilot.contracts.models import QueryEvidenceType
+
+_QUALITATIVE_SIGNAL_RE = re.compile(
+    r"(?i)\b(risks?|geopolit\w*|supply[\s\-]?chain|export\s+controls?|tariffs?|sanctions?|"
+    r"taiwan|china|disclos\w*|litigation|regulatory|concentration|competition|strategy|"
+    r"outlook|uncertainty|vulnerab\w*|disruption|why|explain|describe|drivers?)\b"
+)
+_QUANTITATIVE_SIGNAL_RE = re.compile(
+    r"(?i)\b(revenue|gross\s+margin|gross\s+profit|operating\s+income|operating\s+margin|"
+    r"net\s+income|capex|cash\s+flow|free\s+cash\s+flow|r&d|eps|margin|sales|"
+    r"how\s+much|yoy|qoq|growth\s+rate)\b"
+)
+
+
+def classify_query_evidence(query: str) -> QueryEvidenceType:
+    """Classify query evidence requirements into quantitative, qualitative, or hybrid."""
+    has_qual = bool(_QUALITATIVE_SIGNAL_RE.search(query))
+    has_quant = bool(_QUANTITATIVE_SIGNAL_RE.search(query))
+    if has_qual and has_quant:
+        return QueryEvidenceType.HYBRID
+    if has_quant:
+        return QueryEvidenceType.QUANTITATIVE_ONLY
+    return QueryEvidenceType.QUALITATIVE_NARRATIVE
+
 
 class RetrievalCandidate(BaseModel):
     """Retrieved SEC filing chunk candidate."""

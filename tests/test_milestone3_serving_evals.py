@@ -340,3 +340,178 @@ def test_entailment_gate_drops_mismatched_ip_tax_citations() -> None:
     )
     assert ans.abstained is True
     assert ans.claims == []
+
+
+def test_qualitative_query_abstains_with_xbrl_only_before_llm(monkeypatch) -> None:
+    import httpx
+
+    from sec_research_copilot.contracts.models import normalize_as_of_cutoff
+    from sec_research_copilot.rag.guardrails import GroqPromptGuard
+    from sec_research_copilot.rag.synthesizer import MultiProviderSynthesizer, run_grounded_pipeline
+
+    def fail_post(*args: object, **kwargs: object) -> object:
+        raise AssertionError("LLM should not be called when narrative chunks are missing")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fail_post)
+    synth = MultiProviderSynthesizer(Settings(gemini_api_key="test-key", groq_api_key="test-key"))
+    cutoff = normalize_as_of_cutoff("2026-01-01")
+
+    ans, trace = asyncio.run(
+        run_grounded_pipeline(
+            query="What were the key supply-chain and geopolitical risks?",
+            ticker="NVDA",
+            cik="0001045810",
+            as_of_cutoff=cutoff,
+            allowed_tickers={"NVDA"},
+            candidates=[],
+            fundamentals=[
+                {
+                    "canonical_kpi": "revenue",
+                    "native_value": 147811000000.0,
+                    "native_currency": "USD",
+                    "period_start_date": "2025-01-27",
+                    "period_end_date": "2025-10-26",
+                    "filed_at_utc": "2025-11-19T21:00:00Z",
+                    "accession_number": "0001045810-25-000230",
+                    "form_type": "10-Q",
+                }
+            ],
+            guard=GroqPromptGuard(api_key=None),
+            synthesizer=synth,
+        )
+    )
+    assert ans.abstained is True
+    assert ans.claims == []
+    assert ans.route_taken == "abstention_insufficient_narrative"
+    assert "2026-01-01" in (ans.abstention_reason or "")
+    assert trace.verified_claims_count == 0
+
+
+def test_xbrl_citation_scope_rejects_qualitative_prose() -> None:
+    from datetime import date
+
+    from sec_research_copilot.contracts.models import (
+        CitationAnswer,
+        CitationRef,
+        ClaimWithCitation,
+        SynthesizedClaim,
+    )
+    from sec_research_copilot.rag.calculator import DeterministicCalculator
+    from sec_research_copilot.rag.synthesizer import _compute_kpi_summary, hydrate_and_render_claims
+    from sec_research_copilot.rag.verifier import verify_citation_answer
+
+    calc = DeterministicCalculator()
+    _, _, xbrl_claims = _compute_kpi_summary(
+        [
+            {
+                "canonical_kpi": "revenue",
+                "native_value": 147811000000.0,
+                "native_currency": "USD",
+                "period_start_date": "2025-01-27",
+                "period_end_date": "2025-10-26",
+                "filed_at_utc": "2025-11-19T21:00:00Z",
+                "accession_number": "0001045810-25-000230",
+                "form_type": "10-Q",
+            }
+        ],
+        calc,
+    )
+    assert len(xbrl_claims) == 1
+    assert xbrl_claims[0].citations[0].period_label == "9M YTD"
+
+    # Hydration drops qualitative prose citing only #XBRL#revenue
+    ans = hydrate_and_render_claims(
+        synthesized_claims=[
+            SynthesizedClaim(
+                theme="Geopolitical & Export Controls",
+                statement=(
+                    "U.S. export controls restricted China shipments "
+                    "and disrupted supply chains."
+                ),
+                materiality="HIGH",
+                novelty="UNSPECIFIED",
+                chunk_ids=["0001045810-25-000230#XBRL#revenue"],
+            )
+        ],
+        candidates=[],
+        xbrl_claims=xbrl_claims,
+        has_risk_diff_changes=False,
+        gold_nums=[147811000000.0],
+        calc_nums=[],
+        as_of_cutoff=None,
+        route_taken="gemini",
+        provider_errors={},
+        enforce_entailment=True,
+    )
+    assert ans.abstained is True
+    assert ans.claims == []
+
+    # Direct verifier also rejects qualitative prose citing only #XBRL#
+    ver = verify_citation_answer(
+        answer=CitationAnswer(
+            answer="Export controls restricted sales.",
+            claims=[
+                ClaimWithCitation(
+                    statement="U.S. export controls restricted China shipments.",
+                    citations=[
+                        CitationRef(
+                            chunk_id="0001045810-25-000230#XBRL#revenue",
+                            accession_number="0001045810-25-000230",
+                            filing_date=date(2025, 11, 19),
+                            quote_span="revenue (9M YTD ended 2025-10-26): $147.81B",
+                        )
+                    ],
+                )
+            ],
+        ),
+        retrieved_chunks_by_id={
+            "0001045810-25-000230#XBRL#revenue": xbrl_claims[0].statement
+        },
+        gold_numbers=[147811000000.0],
+    )
+    assert ver.passed is False
+    assert len(ver.unentailed_xbrl_claims) == 1
+
+
+def test_xbrl_period_duration_formatting_and_period_matching() -> None:
+    from sec_research_copilot.rag.calculator import (
+        DeterministicCalculator,
+        format_xbrl_period_label,
+    )
+    from sec_research_copilot.rag.synthesizer import _compute_kpi_summary
+
+    assert format_xbrl_period_label("2025-01-27", "2025-10-26") == "9M YTD"
+    assert format_xbrl_period_label("2025-07-28", "2025-10-26") == "3M"
+    assert format_xbrl_period_label("2025-01-27", "2026-01-25") == "FY"
+    assert format_xbrl_period_label(None, "2025-10-26") == "Instant"
+
+    calc = DeterministicCalculator()
+    # Mismatched period_start_date between revenue (9M YTD) and gross_profit (3M) must not divide
+    notes, _, claims = _compute_kpi_summary(
+        [
+            {
+                "canonical_kpi": "revenue",
+                "native_value": 147811000000.0,
+                "native_currency": "USD",
+                "period_start_date": "2025-01-27",
+                "period_end_date": "2025-10-26",
+                "filed_at_utc": "2025-11-19T21:00:00Z",
+                "accession_number": "0001045810-25-000230",
+                "form_type": "10-Q",
+            },
+            {
+                "canonical_kpi": "gross_profit",
+                "native_value": 41000000000.0,
+                "native_currency": "USD",
+                "period_start_date": "2025-07-28",
+                "period_end_date": "2025-10-26",
+                "filed_at_utc": "2025-11-19T21:00:00Z",
+                "accession_number": "0001045810-25-000230",
+                "form_type": "10-Q",
+            },
+        ],
+        calc,
+    )
+    assert "9M YTD ended 2025-10-26" in notes
+    assert "gross_margin" not in notes
+    assert len(claims) == 1

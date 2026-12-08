@@ -56,6 +56,21 @@ class VerificationResult(BaseModel):
     passed: bool
     invalid_chunk_ids: list[str] = []
     ungrounded_numbers: list[float] = []
+    unentailed_xbrl_claims: list[str] = []
+
+
+def is_xbrl_citation_id(chunk_id: str) -> bool:
+    """Return True when ``chunk_id`` refers to a structured XBRL fundamental."""
+    return "#XBRL#" in chunk_id
+
+
+def claim_entailed_by_xbrl(statement: str, xbrl_text: str) -> bool:
+    """Verify an XBRL-only claim asserts a numeric KPI/ratio entailed by ``xbrl_text``."""
+    nums = extract_numbers(statement, apply_table_scale=False)
+    if not nums:
+        return False
+    _, _, entailed = extract_best_supporting_span(statement, xbrl_text, min_score=0.18)
+    return entailed
 
 
 _STOPWORDS = frozenset({
@@ -209,10 +224,24 @@ def verify_citation_answer(
             grounded_pool.append(parsed.value)
 
     ungrounded: list[float] = []
+    unentailed_xbrl: list[str] = []
     for claim in answer.claims:
+        has_prose_cit = False
+        xbrl_entailed = False
         for cit in claim.citations:
             if cit.chunk_id not in retrieved_chunks_by_id:
                 invalid_cids.append(cit.chunk_id)
+                continue
+            if is_xbrl_citation_id(cit.chunk_id):
+                if claim_entailed_by_xbrl(
+                    claim.statement, retrieved_chunks_by_id[cit.chunk_id]
+                ):
+                    xbrl_entailed = True
+            else:
+                has_prose_cit = True
+
+        if claim.citations and not has_prose_cit and not xbrl_entailed:
+            unentailed_xbrl.append(claim.statement)
 
         for num in extract_numbers(claim.statement, apply_table_scale=False):
             if not any(
@@ -226,7 +255,8 @@ def verify_citation_answer(
                 ungrounded.append(num.value)
 
     return VerificationResult(
-        passed=not invalid_cids and not ungrounded,
+        passed=not invalid_cids and not ungrounded and not unentailed_xbrl,
         invalid_chunk_ids=invalid_cids,
         ungrounded_numbers=ungrounded,
+        unentailed_xbrl_claims=unentailed_xbrl,
     )

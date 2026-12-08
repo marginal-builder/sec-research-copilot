@@ -140,6 +140,23 @@ async def run_offline_evals(
             else []
         )
 
+        eval_fundamentals = (
+            [
+                {
+                    "canonical_kpi": "revenue",
+                    "native_value": 147811000000.0,
+                    "native_currency": "USD",
+                    "period_start_date": "2025-01-27",
+                    "period_end_date": "2025-10-26",
+                    "filed_at_utc": "2025-11-19T21:00:00Z",
+                    "accession_number": "0001045810-25-000230",
+                    "form_type": "10-Q",
+                }
+            ]
+            if case.category == "abstention_evidence_type"
+            else []
+        )
+
         ans, _ = await run_grounded_pipeline(
             query=case.query,
             ticker=case.ticker,
@@ -147,7 +164,7 @@ async def run_offline_evals(
             as_of_cutoff=cutoff,
             allowed_tickers=allowed_tickers,
             candidates=candidates,
-            fundamentals=[],
+            fundamentals=eval_fundamentals,
             guard=guard,
             synthesizer=synth,
         )

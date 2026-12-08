@@ -235,10 +235,16 @@ def render_index_html() -> str:
                 const idx = c.citation_index || (i + 1);
                 const formLabel = c.form_type ? ("Form " + c.form_type) : "Filing";
                 const secText = c.section_label || sectionLabel(c.form_type, c.section_code);
+                const periodEnd = c.period_end_date
+                  ? (" ended " + escapeHtml(c.period_end_date))
+                  : "";
+                const periodTxt = c.period_label
+                  ? (" &middot; " + escapeHtml(c.period_label) + periodEnd)
+                  : "";
                 drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
                   "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
                   " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
-                  escapeHtml(secText) +
+                  escapeHtml(secText) + periodTxt +
                   " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
                   escapeHtml(c.chunk_id) + "</span></div>" +
                   "<div>" + escapeHtml(c.quote_span) + "</div></div>";

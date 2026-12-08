@@ -18,6 +18,7 @@ from sec_research_copilot.contracts.models import (
     CitationRef,
     ClaimFirstPayload,
     ClaimWithCitation,
+    QueryEvidenceType,
     SynthesizedClaim,
 )
 from sec_research_copilot.rag.cache import (
@@ -25,14 +26,28 @@ from sec_research_copilot.rag.cache import (
     SemanticCacheKey,
     build_issuer_watermark,
 )
-from sec_research_copilot.rag.calculator import DeterministicCalculator
+from sec_research_copilot.rag.calculator import (
+    DeterministicCalculator,
+    format_xbrl_period_label,
+    format_xbrl_period_phrase,
+    parse_optional_date,
+    periods_match,
+)
 from sec_research_copilot.rag.embedder import EMBEDDING_MODEL_ID
 from sec_research_copilot.rag.guardrails import (
     GroqPromptGuard,
     sandbox_chunks,
 )
-from sec_research_copilot.rag.retrieval import RetrievalCandidate, plan_query_facets
-from sec_research_copilot.rag.verifier import extract_best_supporting_span, verify_citation_answer
+from sec_research_copilot.rag.retrieval import (
+    RetrievalCandidate,
+    classify_query_evidence,
+    plan_query_facets,
+)
+from sec_research_copilot.rag.verifier import (
+    claim_entailed_by_xbrl,
+    extract_best_supporting_span,
+    verify_citation_answer,
+)
 from sec_research_copilot.transform.chunker import truncate_at_word_boundary
 
 PROMPT_VERSION = "v3-claim-first"
@@ -134,11 +149,33 @@ def _compute_kpi_summary(
     notes: list[str] = []
     xbrl_claims: list[ClaimWithCitation] = []
     rev_row = latest_by_kpi.get("revenue")
-    gp_row = latest_by_kpi.get("gross_profit")
-    oi_row = latest_by_kpi.get("operating_income")
+
+    def _find_matching_period_row(
+        kpi_name: str, target_row: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        matches = [
+            r
+            for r in fundamentals
+            if str(r.get("canonical_kpi", "")) == kpi_name
+            and r.get("native_value") is not None
+            and periods_match(r, target_row)
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda r: str(r.get("filed_at_utc", "")))
 
     def add_xbrl_claim(kpi_name: str, row: dict[str, Any], statement: str) -> None:
         accn = str(row.get("accession_number", "unknown"))
+        p_start = parse_optional_date(row.get("period_start_date"))
+        p_end = parse_optional_date(row.get("period_end_date"))
+        p_label = format_xbrl_period_label(p_start, p_end)
+        p_phrase = format_xbrl_period_phrase(p_start, p_end)
+        ccy = str(row.get("native_currency", "USD"))
+        val_str = (
+            _format_currency_human(float(row["native_value"]), ccy)
+            if row.get("native_value") is not None
+            else str(row.get("native_value"))
+        )
         xbrl_claims.append(
             ClaimWithCitation(
                 theme="Financial Performance (XBRL)",
@@ -152,44 +189,57 @@ def _compute_kpi_summary(
                         filing_date=_parse_filing_date(row),
                         form_type=str(row.get("form_type", "XBRL")),
                         section_code="XBRL",
-                        quote_span=(
-                            f"{kpi_name}={row.get('native_value')} "
-                            f"{row.get('native_currency', 'USD')} "
-                            f"(period_end {row.get('period_end_date')})"
-                        ),
+                        period_start_date=p_start,
+                        period_end_date=p_end,
+                        period_label=p_label,
+                        quote_span=f"{kpi_name} ({p_phrase}): {val_str}",
                     )
                 ],
             )
         )
 
+    for row in latest_by_kpi.values():
+        row["period_label"] = format_xbrl_period_label(
+            row.get("period_start_date"), row.get("period_end_date")
+        )
+
     if rev_row is not None and rev_row.get("native_value") is not None:
         rev_val = float(rev_row["native_value"])
         ccy = str(rev_row.get("native_currency", "USD"))
+        rev_phrase = format_xbrl_period_phrase(
+            rev_row.get("period_start_date"), rev_row.get("period_end_date")
+        )
         stmt = (
-            f"Latest PIT revenue (period_end {rev_row.get('period_end_date')}, "
-            f"accn {rev_row.get('accession_number')}): {_format_currency_human(rev_val, ccy)}"
+            f"Revenue ({rev_phrase}, accn {rev_row.get('accession_number')}): "
+            f"{_format_currency_human(rev_val, ccy)}"
         )
         notes.append(stmt)
         add_xbrl_claim("revenue", rev_row, stmt)
 
-        if gp_row is not None and gp_row.get("native_value") is not None and rev_val != 0:
+        gp_row = _find_matching_period_row("gross_profit", rev_row)
+        if gp_row is not None and rev_val != 0:
             gp_val = float(gp_row["native_value"])
             gm = calc.margin_pct(gp_val, rev_val)
+            gp_phrase = format_xbrl_period_phrase(
+                gp_row.get("period_start_date"), gp_row.get("period_end_date")
+            )
             gp_stmt = (
-                f"Latest PIT gross_profit (period_end {gp_row.get('period_end_date')}, "
-                f"accn {gp_row.get('accession_number')}): {_format_currency_human(gp_val, ccy)}; "
-                f"computed gross_margin: {gm:.2f}%"
+                f"Gross profit ({gp_phrase}, accn {gp_row.get('accession_number')}): "
+                f"{_format_currency_human(gp_val, ccy)}; computed gross_margin: {gm:.2f}%"
             )
             notes.append(gp_stmt)
             add_xbrl_claim("gross_profit", gp_row, gp_stmt)
 
-        if oi_row is not None and oi_row.get("native_value") is not None and rev_val != 0:
+        oi_row = _find_matching_period_row("operating_income", rev_row)
+        if oi_row is not None and rev_val != 0:
             oi_val = float(oi_row["native_value"])
             om = calc.margin_pct(oi_val, rev_val)
+            oi_phrase = format_xbrl_period_phrase(
+                oi_row.get("period_start_date"), oi_row.get("period_end_date")
+            )
             oi_stmt = (
-                f"Latest PIT operating_income (period_end {oi_row.get('period_end_date')}, "
-                f"accn {oi_row.get('accession_number')}): {_format_currency_human(oi_val, ccy)}; "
-                f"computed operating_margin: {om:.2f}%"
+                f"Operating income ({oi_phrase}, accn {oi_row.get('accession_number')}): "
+                f"{_format_currency_human(oi_val, ccy)}; computed operating_margin: {om:.2f}%"
             )
             notes.append(oi_stmt)
             add_xbrl_claim("operating_income", oi_row, oi_stmt)
@@ -265,7 +315,11 @@ def hydrate_and_render_claims(
                     )
                 )
             elif cid in xbrl_by_id:
-                _, xcit = xbrl_by_id[cid]
+                xclaim, xcit = xbrl_by_id[cid]
+                if enforce_entailment and not claim_entailed_by_xbrl(
+                    s_claim.statement, xclaim.statement
+                ):
+                    continue
                 if cid not in cit_index_by_id:
                     cit_index_by_id[cid] = len(cit_index_by_id) + 1
                 idx = cit_index_by_id[cid]
@@ -389,6 +443,9 @@ class MultiProviderSynthesizer:
         provider_errors: dict[str, str] = {}
         if not candidates and not fundamentals:
             return None, "abstention_no_evidence", provider_errors
+        evidence_type = classify_query_evidence(query)
+        if evidence_type == QueryEvidenceType.QUALITATIVE_NARRATIVE and not candidates:
+            return None, "abstention_insufficient_narrative", provider_errors
 
         sandboxed_context = sandbox_chunks(
             [(c.chunk_id, c.content_md) for c in candidates]
@@ -474,6 +531,26 @@ class MultiProviderSynthesizer:
             calculator_notes=calculator_notes,
             xbrl_claims=xbrl_claims,
         )
+        if route == "abstention_insufficient_narrative":
+            cutoff_txt = f" as of {as_of_cutoff.date().isoformat()}" if as_of_cutoff else ""
+            msg = (
+                f"Insufficient filed narrative disclosures{cutoff_txt} "
+                "to answer this qualitative query."
+            )
+            return (
+                CitationAnswer(
+                    answer=msg,
+                    claims=[],
+                    abstained=True,
+                    abstention_reason=msg,
+                    as_of_cutoff=as_of_cutoff,
+                    route_taken=route,
+                    provider_errors=provider_errors,
+                ),
+                route,
+                provider_errors,
+                0,
+            )
         if route == "abstention_no_evidence":
             return (
                 CitationAnswer(

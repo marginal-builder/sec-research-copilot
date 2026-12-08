@@ -69,6 +69,14 @@ def load_universe(path: Path = Path("config/universe.yaml")) -> list[UniverseIss
     return [UniverseIssuer.model_validate(item) for item in raw["issuers"]]
 
 
+class QueryEvidenceType(StrEnum):
+    """Evidence requirement classification for a user query."""
+
+    QUANTITATIVE_ONLY = "QUANTITATIVE_ONLY"
+    QUALITATIVE_NARRATIVE = "QUALITATIVE_NARRATIVE"
+    HYBRID = "HYBRID"
+
+
 class CitationRef(BaseModel):
     """Verbatim filing chunk citation bound to an accession number."""
 
@@ -79,6 +87,9 @@ class CitationRef(BaseModel):
     form_type: str | None = None
     section_code: str | None = None
     section_label: str | None = None
+    period_start_date: date | None = None
+    period_end_date: date | None = None
+    period_label: str | None = None
     citation_index: int | None = None
 
 
