@@ -43,10 +43,30 @@ from sec_research_copilot.transform.migrations import apply_migrations
 from sec_research_copilot.transform.pit import compute_adjusted_shocks, resolve_pit_fundamentals
 from sec_research_copilot.transform.risk_diffs import compute_risk_diff
 from sec_research_copilot.transform.sections import (
-    extract_sections_from_markdown,
-    html_to_markdown,
+    ExtractedSection,
+    parse_filing_sections,
 )
 from sec_research_copilot.transform.xbrl import extract_silver_xbrl_facts, load_xbrl_crosswalk
+
+
+def check_section_completeness(
+    sections: list[ExtractedSection],
+    form_type: str,
+    *,
+    min_chars: int = 3000,
+) -> list[str]:
+    """Flag missing or suspiciously short ``RISK_FACTORS``/``MDA`` on ``10-K``/``20-F``."""
+    base_form = form_type.replace("/A", "").strip().upper()
+    if base_form not in ("10-K", "20-F"):
+        return []
+    by_code = {sec.section_code: sec for sec in sections}
+    issues: list[str] = []
+    for code in ("RISK_FACTORS", "MDA"):
+        sec = by_code.get(code)
+        length = len(sec.content_md) if sec is not None else 0
+        if length < min_chars:
+            issues.append(f"{code}:{length}")
+    return issues
 
 
 async def run_unstructured_backfill(
@@ -74,8 +94,21 @@ async def run_unstructured_backfill(
         object_key=b_key,
         raw_bytes=filing_html,
     )
-    md = html_to_markdown(filing_html.decode("utf-8", errors="replace"))
-    sections = extract_sections_from_markdown(md, form_type)
+    sections = parse_filing_sections(
+        filing_html.decode("utf-8", errors="replace"),
+        form_type,
+    )
+    incomplete = check_section_completeness(sections, form_type)
+    if incomplete:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Incomplete annual sections for %s (%s %s): %s",
+            ticker,
+            form_type,
+            accession_number,
+            ", ".join(incomplete),
+        )
 
     chunks = []
     risk_md = ""
@@ -93,6 +126,7 @@ async def run_unstructured_backfill(
                 section_heading=sec.heading,
                 content_md=sec.content_md,
                 ticker=ticker,
+                parser_version=sec.parser_version,
             )
         )
 
@@ -173,7 +207,11 @@ async def run_unstructured_backfill(
                 ),
             )
 
-    return {"chunks": len(chunks), "embedded": embedded_count}
+    return {
+        "chunks": len(chunks),
+        "embedded": embedded_count,
+        "incomplete_sections": len(incomplete),
+    }
 
 
 async def run_milestone1_pipeline(

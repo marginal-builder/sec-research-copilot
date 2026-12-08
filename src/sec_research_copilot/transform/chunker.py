@@ -26,6 +26,7 @@ class FilingChunk(BaseModel):
     content_md: str
     token_count: int
     chunking_version: str = CHUNKING_VERSION
+    parser_version: str = "fallback_html:v2"
 
 
 def estimate_tokens(text: str) -> int:
@@ -163,6 +164,7 @@ def chunk_section_markdown(
     prose_target_tokens: int = 500,
     prose_overlap_ratio: float = 0.15,
     table_max_tokens: int = 1500,
+    parser_version: str = "fallback_html:v2",
 ) -> list[FilingChunk]:
     """Chunk section Markdown with sentence-snapped prose and contextual chunk headers."""
     entity_label = ticker.upper() if ticker else cik.zfill(10)
@@ -219,6 +221,7 @@ def chunk_section_markdown(
                 chunk_index=idx,
                 content_md=contextualized,
                 token_count=estimate_tokens(contextualized),
+                parser_version=parser_version,
             )
         )
     return out

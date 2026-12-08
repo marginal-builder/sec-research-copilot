@@ -445,3 +445,72 @@ def test_bullet_table_cleanup_and_vintage_dedup() -> None:
         "Loss of tax benefits and termination of tax incentives could harm goodwill.",
     )
     assert bad_ok is False
+
+
+def test_edgartools_filing_parser_adapter_fallback_and_completeness() -> None:
+    from sec_research_copilot.ingest.run_pipeline import check_section_completeness
+    from sec_research_copilot.transform.sections import (
+        EdgarToolsFilingParser,
+        ExtractedSection,
+        parse_filing_sections,
+    )
+
+    # 1. Standard 10-K (NVDA style) uses edgartools primary parser
+    nvda_10k_html = """
+    <html><body>
+      <h1>Item 1A. Risk Factors</h1>
+      <p>Export controls and supply constraints may adversely impact Data Center revenue.</p>
+      <h1>Item 7. Management's Discussion and Analysis of Financial Condition</h1>
+      <p>Data Center revenue grew significantly driven by Hopper and Blackwell demand.</p>
+      <table>
+        <tr><th>Segment</th><th>FY25</th></tr>
+        <tr><td>Compute</td><td>$116B</td></tr>
+      </table>
+    </body></html>
+    """
+    nvda_secs = parse_filing_sections(nvda_10k_html, "10-K", parser=EdgarToolsFilingParser())
+    nvda_map = {s.section_code: s for s in nvda_secs}
+    assert "RISK_FACTORS" in nvda_map
+    assert "MDA" in nvda_map
+    assert nvda_map["RISK_FACTORS"].parser_version.startswith("edgartools:")
+    assert "Export controls" in nvda_map["RISK_FACTORS"].content_md
+
+    # 2. Integrated 20-F (ASML / TSM style) falls back per-section seamlessly
+    asml_20f_html = """
+    <html><body>
+      <h2>Risk factors</h2>
+      <p>We rely on a limited number of suppliers for critical EUV lithography subsystems.</p>
+      <h2>Financial performance – Performance KPIs</h2>
+      <p>Total net sales in 2025 were EUR 28.3 billion with gross margin of 51.3%.</p>
+    </body></html>
+    """
+    asml_secs = parse_filing_sections(asml_20f_html, "20-F")
+    asml_map = {s.section_code: s for s in asml_secs}
+    assert "RISK_FACTORS" in asml_map
+    assert "MDA" in asml_map
+    assert asml_map["RISK_FACTORS"].parser_version.startswith(("edgartools:", "fallback_html:"))
+    assert asml_map["MDA"].parser_version == "fallback_html:v2"
+    assert "EUV lithography" in asml_map["RISK_FACTORS"].content_md
+
+    tsm_20f_html = """
+    <html><body>
+      <h2>ITEM\u20093.KEY INFORMATION</h2>
+      <h3>D. Risk Factors</h3>
+      <p>We face concentrated foundry capacity and geopolitical supply-chain risks in Taiwan.</p>
+      <h2>ITEM\u20095.OPERATING AND FINANCIAL REVIEWS AND PROSPECTS</h2>
+      <p>Net revenue increased significantly year over year driven by 3nm and 5nm demand.</p>
+    </body></html>
+    """
+    tsm_secs = parse_filing_sections(tsm_20f_html, "20-F")
+    tsm_map = {s.section_code: s for s in tsm_secs}
+    assert "RISK_FACTORS" in tsm_map
+    assert "MDA" in tsm_map
+
+    # 3. Completeness gate flags short/missing annual 10-K / 20-F sections, ignores 10-Q
+    issues_10k = check_section_completeness(
+        [ExtractedSection(section_code="RISK_FACTORS", heading="Item 1A", content_md="short")],
+        "10-K",
+        min_chars=3000,
+    )
+    assert issues_10k == ["RISK_FACTORS:5", "MDA:0"]
+    assert check_section_completeness(nvda_secs, "10-Q", min_chars=3000) == []

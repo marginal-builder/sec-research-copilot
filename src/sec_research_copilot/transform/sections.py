@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from html.parser import HTMLParser
+from typing import Protocol
 
 from pydantic import BaseModel
+
+FALLBACK_PARSER_VERSION = "fallback_html:v2"
 
 
 class ExtractedSection(BaseModel):
@@ -14,6 +18,15 @@ class ExtractedSection(BaseModel):
     section_code: str
     heading: str
     content_md: str
+    parser_version: str = FALLBACK_PARSER_VERSION
+
+
+class FilingParser(Protocol):
+    """Protocol for SEC HTML filing section extractors."""
+
+    def parse_sections(self, html_text: str, form_type: str) -> list[ExtractedSection]:
+        """Extract canonical ``RISK_FACTORS`` and ``MDA`` sections from raw HTML."""
+        ...
 
 
 class _HtmlToMarkdownParser(HTMLParser):
@@ -216,3 +229,131 @@ def extract_sections_from_markdown(markdown_text: str, form_type: str) -> list[E
         if extracted is not None:
             sections.append(extracted)
     return sections
+
+
+class FallbackHtmlFilingParser:
+    """Zero-dependency HTML-to-Markdown fallback parser for non-standard filings."""
+
+    parser_version: str = FALLBACK_PARSER_VERSION
+
+    def parse_sections(self, html_text: str, form_type: str) -> list[ExtractedSection]:
+        """Extract sections from HTML using ``html_to_markdown`` + regex boundaries."""
+        md = html_to_markdown(html_text)
+        sections = extract_sections_from_markdown(md, form_type)
+        return [
+            sec.model_copy(update={"parser_version": self.parser_version})
+            for sec in sections
+        ]
+
+
+def _clean_edgartools_markdown(md_text: str) -> str:
+    """Normalize edgartools Markdown escapes and excessive blank lines."""
+    cleaned = md_text.replace("\\-", "-").replace("\\.", ".")
+    cleaned = re.sub(r"[\u00a0\u2000-\u200b\ufeff]", " ", cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def _match_edgartools_section(
+    sections_map: dict[str, object],
+    canonical_code: str,
+) -> ExtractedSection | None:
+    """Map an edgartools ``Document.sections`` entry to ``RISK_FACTORS`` or ``MDA``."""
+    if canonical_code == "RISK_FACTORS":
+        preferred_keys: tuple[str, ...] = (
+            "risk_factors",
+            "part_ii_item_1a",
+            "part_i_item_1a",
+            "item_1a",
+            "item_3d",
+            "item_3_d",
+        )
+        title_re = re.compile(r"(?i)\brisk\s+factors\b")
+    else:
+        preferred_keys = (
+            "mda",
+            "part_i_item_2",
+            "item_2",
+            "item_7",
+            "item_5",
+        )
+        title_re = re.compile(
+            r"(?i)(management.{0,5}s\s+discussion|operating\s+and\s+financial\s+review)"
+        )
+
+    matched_obj: object | None = None
+    for key in preferred_keys:
+        if key in sections_map:
+            matched_obj = sections_map[key]
+            break
+
+    if matched_obj is None:
+        for sec_obj in sections_map.values():
+            title = str(getattr(sec_obj, "title", "") or "")
+            if title_re.search(title):
+                matched_obj = sec_obj
+                break
+
+    if matched_obj is None:
+        return None
+
+    md_fn = getattr(matched_obj, "markdown", None)
+    raw_md = str(md_fn()) if callable(md_fn) else ""
+    if not raw_md.strip():
+        txt_fn = getattr(matched_obj, "text", None)
+        raw_md = str(txt_fn()) if callable(txt_fn) else ""
+    content = _clean_edgartools_markdown(raw_md)
+    if len(content) < 60:
+        return None
+    heading = str(getattr(matched_obj, "title", "") or canonical_code).strip()
+    return ExtractedSection(
+        section_code=canonical_code,
+        heading=heading,
+        content_md=content[:_MAX_SECTION_CHARS],
+    )
+
+
+class EdgarToolsFilingParser:
+    """Primary ``edgartools`` section + Markdown parser with per-section HTML fallback."""
+
+    def __init__(self, fallback: FilingParser | None = None) -> None:
+        self._fallback: FilingParser = fallback or FallbackHtmlFilingParser()
+
+    def parse_sections(self, html_text: str, form_type: str) -> list[ExtractedSection]:
+        """Parse filing HTML via ``edgartools``, falling back per-section if missing."""
+        base_form = form_type.replace("/A", "").strip().upper()
+        try:
+            edgar = importlib.import_module("edgar")
+            edgar_docs = importlib.import_module("edgar.documents")
+
+            doc = edgar_docs.parse_html(html_text, edgar_docs.ParserConfig(form=base_form))
+            sections_map: dict[str, object] = dict(doc.sections.items())
+            edgar_ver = f"edgartools:{getattr(edgar, '__version__', 'unknown')}"
+        except Exception:
+            return self._fallback.parse_sections(html_text, form_type)
+
+        out: list[ExtractedSection] = []
+        fallback_sections: dict[str, ExtractedSection] | None = None
+
+        for code in ("RISK_FACTORS", "MDA"):
+            sec = _match_edgartools_section(sections_map, code)
+            if sec is not None:
+                out.append(sec.model_copy(update={"parser_version": edgar_ver}))
+                continue
+            if fallback_sections is None:
+                fallback_sections = {
+                    s.section_code: s
+                    for s in self._fallback.parse_sections(html_text, form_type)
+                }
+            if code in fallback_sections:
+                out.append(fallback_sections[code])
+        return out
+
+
+def parse_filing_sections(
+    html_text: str,
+    form_type: str,
+    parser: FilingParser | None = None,
+) -> list[ExtractedSection]:
+    """Extract canonical filing sections using ``EdgarToolsFilingParser`` by default."""
+    active_parser: FilingParser = parser or EdgarToolsFilingParser()
+    return active_parser.parse_sections(html_text, form_type)

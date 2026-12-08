@@ -28,6 +28,9 @@ dev = [
     "mypy>=1.13.0",
     "types-pyyaml>=6.0.12",
 ]
+ingest = [
+    "edgartools>=5.0,<7.0",
+]
 
 [project.scripts]
 sec-research-copilot = "sec_research_copilot:main"

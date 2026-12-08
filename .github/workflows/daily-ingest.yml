@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: uv sync --no-dev
+        run: uv sync --no-dev --extra ingest
       - name: Run Milestone 1/2 Idempotent Ingest
         id: run_ingest
         continue-on-error: true
