@@ -141,7 +141,7 @@ async def hybrid_search_postgres(
         dense_params.append(cik.zfill(10))
         sparse_params.append(cik.zfill(10))
     dense_params.extend([vec_literal, candidate_limit])
-    sparse_params.extend([query_text, candidate_limit])
+    sparse_params.append(candidate_limit)
 
     dense_sql = f"""
         SELECT chunk_id, cik, accession_number, filing_date, section_code, content_md
