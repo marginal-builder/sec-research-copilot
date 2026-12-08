@@ -140,9 +140,11 @@ def _compute_kpi_summary(
         if prev is None or (
             str(row.get("period_end_date", "")),
             str(row.get("filed_at_utc", "")),
+            str(row.get("period_start_date", "")),
         ) > (
             str(prev.get("period_end_date", "")),
             str(prev.get("filed_at_utc", "")),
+            str(prev.get("period_start_date", "")),
         ):
             latest_by_kpi[kpi] = row
 

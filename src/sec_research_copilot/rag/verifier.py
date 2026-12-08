@@ -27,6 +27,13 @@ _SCALE_MULTIPLIERS: dict[str, float] = {
 _EXEMPT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b[A-Za-z0-9\-]+#[A-Z_]+#\d{4}\b"),  # chunk_id
     re.compile(r"\b\d{10}-\d{2}-\d{6}\b"),  # accession number
+    re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),  # ISO dates (avoid -MM / -DD negative numbers)
+    re.compile(
+        r"(?i)\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+        r"\s+\d{1,2}(?:st|nd|rd|th)?\b"
+    ),  # Month Day prose dates
+    re.compile(r"(?i)\b(?:3M|6M|9M|12M)\b"),  # period duration labels
     re.compile(r"(?i)\b(10-[KQ](?:/A)?|20-F(?:/A)?|6-K(?:/A)?|8-K(?:/A)?)\b"),
     re.compile(r"(?i)\bItem\s+\d+[A-Z]?(?:\.[A-Z])?\b"),
     re.compile(r"(?i)\bASC\s+\d+\b"),
