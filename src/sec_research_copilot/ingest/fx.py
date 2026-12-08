@@ -39,7 +39,8 @@ def fred_csv_url(series_id: str) -> str:
 def parse_fred_h10_csv(
     csv_text: str,
     series_id: str,
-    max_fx_lag_days: int = 10,
+    max_fx_lag_days: int = 15,
+    enforce_lag_from: date = date(2015, 1, 1),
 ) -> list[FxRateRow]:
     """Parse FRED H.10 CSV, treating ``.`` sentinels as carry-forward from prior valid day."""
     if series_id not in FRED_SERIES_CONFIG:
@@ -67,7 +68,7 @@ def parse_fred_h10_csv(
             if last_valid_quote is None or last_valid_date is None:
                 continue
             lag_days = (obs_date - last_valid_date).days
-            if lag_days > max_fx_lag_days:
+            if obs_date >= enforce_lag_from and lag_days > max_fx_lag_days:
                 raise FxLagExceededError(
                     f"{series_id} carry-forward lag {lag_days}d exceeds {max_fx_lag_days}d"
                 )

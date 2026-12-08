@@ -207,19 +207,20 @@ async def run_milestone1_pipeline(
     async with httpx.AsyncClient(headers=build_edgar_headers(user_agent), timeout=30.0) as client:
         with psycopg.connect(settings.direct_database_url, autocommit=True) as conn:
             with conn.cursor() as cur:
-                for fx in fx_rows:
-                    cur.execute(
-                        """
-                        INSERT INTO silver_fx_rates (
-                            currency_pair, rate_date, raw_quote, quote_convention,
-                            usd_per_native_unit, fx_source, is_carry_forward
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (currency_pair, rate_date) DO UPDATE SET
-                            raw_quote = EXCLUDED.raw_quote,
-                            usd_per_native_unit = EXCLUDED.usd_per_native_unit,
-                            fx_source = EXCLUDED.fx_source,
-                            is_carry_forward = EXCLUDED.is_carry_forward
-                        """,
+                fx_recent = [fx for fx in fx_rows if fx.rate_date >= date(2015, 1, 1)]
+                cur.executemany(
+                    """
+                    INSERT INTO silver_fx_rates (
+                        currency_pair, rate_date, raw_quote, quote_convention,
+                        usd_per_native_unit, fx_source, is_carry_forward
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (currency_pair, rate_date) DO UPDATE SET
+                        raw_quote = EXCLUDED.raw_quote,
+                        usd_per_native_unit = EXCLUDED.usd_per_native_unit,
+                        fx_source = EXCLUDED.fx_source,
+                        is_carry_forward = EXCLUDED.is_carry_forward
+                    """,
+                    [
                         (
                             fx.currency_pair,
                             fx.rate_date,
@@ -228,8 +229,10 @@ async def run_milestone1_pipeline(
                             fx.usd_per_native_unit,
                             fx.fx_source,
                             fx.is_carry_forward,
-                        ),
-                    )
+                        )
+                        for fx in fx_recent
+                    ],
+                )
 
                 for issuer in selected:
                     cur.execute(
@@ -281,27 +284,27 @@ async def run_milestone1_pipeline(
                         crosswalk=crosswalk,
                         fx_rates=fx_rows,
                     )
-                    for sf in silver_facts:
-                        cur.execute(
-                            """
-                            INSERT INTO silver_xbrl_facts (
-                                cik, accession_number, form_type, filed_at_utc, canonical_kpi,
-                                source_concept, taxonomy, period_start_date, period_end_date,
-                                fiscal_year, fiscal_period, frame, native_value, native_currency,
-                                fx_rate_date, fx_source, fx_conversion_method, usd_value
-                            ) VALUES (
-                                %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                                %s, %s, %s, %s, %s, %s, %s, %s, %s
-                            )
-                            ON CONFLICT (
-                                cik, accession_number, canonical_kpi,
-                                period_start_date, period_end_date
-                            ) DO UPDATE SET
-                                native_value = EXCLUDED.native_value,
-                                usd_value = EXCLUDED.usd_value,
-                                fx_rate_date = EXCLUDED.fx_rate_date,
-                                fx_source = EXCLUDED.fx_source
-                            """,
+                    cur.executemany(
+                        """
+                        INSERT INTO silver_xbrl_facts (
+                            cik, accession_number, form_type, filed_at_utc, canonical_kpi,
+                            source_concept, taxonomy, period_start_date, period_end_date,
+                            fiscal_year, fiscal_period, frame, native_value, native_currency,
+                            fx_rate_date, fx_source, fx_conversion_method, usd_value
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s
+                        )
+                        ON CONFLICT (
+                            cik, accession_number, canonical_kpi,
+                            period_start_date, period_end_date
+                        ) DO UPDATE SET
+                            native_value = EXCLUDED.native_value,
+                            usd_value = EXCLUDED.usd_value,
+                            fx_rate_date = EXCLUDED.fx_rate_date,
+                            fx_source = EXCLUDED.fx_source
+                        """,
+                        [
                             (
                                 sf.cik,
                                 sf.accession_number,
@@ -321,29 +324,31 @@ async def run_milestone1_pipeline(
                                 sf.fx_source,
                                 sf.fx_conversion_method,
                                 sf.usd_value,
-                            ),
-                        )
+                            )
+                            for sf in silver_facts
+                        ],
+                    )
                     silver_count += len(silver_facts)
 
                     gold_facts = resolve_pit_fundamentals(silver_facts)
-                    for gf in gold_facts:
-                        cur.execute(
-                            """
-                            INSERT INTO gold_fundamentals_pit (
-                                cik, canonical_kpi, period_start_date, period_end_date,
-                                accession_number, form_type, filed_at_utc, fiscal_year,
-                                fiscal_period, native_value, native_currency, fx_rate_date,
-                                fx_source, fx_conversion_method, usd_value
-                            ) VALUES (
-                                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
-                            )
-                            ON CONFLICT (
-                                cik, canonical_kpi, period_start_date,
-                                period_end_date, accession_number
-                            ) DO UPDATE SET
-                                native_value = EXCLUDED.native_value,
-                                usd_value = EXCLUDED.usd_value
-                            """,
+                    cur.executemany(
+                        """
+                        INSERT INTO gold_fundamentals_pit (
+                            cik, canonical_kpi, period_start_date, period_end_date,
+                            accession_number, form_type, filed_at_utc, fiscal_year,
+                            fiscal_period, native_value, native_currency, fx_rate_date,
+                            fx_source, fx_conversion_method, usd_value
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                        )
+                        ON CONFLICT (
+                            cik, canonical_kpi, period_start_date,
+                            period_end_date, accession_number
+                        ) DO UPDATE SET
+                            native_value = EXCLUDED.native_value,
+                            usd_value = EXCLUDED.usd_value
+                        """,
+                        [
                             (
                                 gf.cik,
                                 gf.canonical_kpi,
@@ -360,8 +365,10 @@ async def run_milestone1_pipeline(
                                 gf.fx_source,
                                 gf.fx_conversion_method,
                                 gf.usd_value,
-                            ),
-                        )
+                            )
+                            for gf in gold_facts
+                        ],
+                    )
                     gold_count += len(gold_facts)
 
                 for rec in bronze.manifest:

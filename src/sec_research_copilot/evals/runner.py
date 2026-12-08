@@ -59,7 +59,9 @@ async def run_offline_evals(
     """Run deterministic offline assertions over all golden cases."""
     cases = load_golden_dataset(dataset_path)
     guard = GroqPromptGuard(api_key=None)
-    synth = MultiProviderSynthesizer(Settings())
+    synth = MultiProviderSynthesizer(
+        Settings(gemini_api_key=None, groq_api_key=None, openrouter_api_key=None)
+    )
     allowed_tickers = {"NVDA", "TSM", "ASML", "INTC", "AAPL"}
 
     passed = 0
