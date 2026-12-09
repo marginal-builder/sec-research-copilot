@@ -105,8 +105,10 @@ _ENTITY_CANONICAL_GROUPS: tuple[tuple[str, ...], ...] = (
 
 _BOILERPLATE_LEAD_RE = re.compile(
     r"(?i)^(all of these factors|factors that have caused|for a discussion of|"
-    r"see also item|as a result, our)"
+    r"see also item|as a result, our|reasons for the offer|capitalization and indebtedness|"
+    r"we wish to caution readers)"
 )
+_NOT_APPLICABLE_RE = re.compile(r"(?i)\bnot\s+applicable\b")
 
 
 _MONTH_YEAR_RE = re.compile(
@@ -238,6 +240,12 @@ def extract_best_supporting_span(
         score = 0.45 * recall + 0.35 * precision + 0.20 * jaccard
         if _BOILERPLATE_LEAD_RE.match(sent.strip()):
             score *= 0.45
+        if _NOT_APPLICABLE_RE.search(sent) or sent.strip().rstrip(".").lower() in {
+            "risk factors",
+            "reasons for the offer and use of proceeds",
+            "capitalization and indebtedness",
+        }:
+            score *= 0.1
         if score > best_score:
             best_score = score
             best_sent = sent

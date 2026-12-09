@@ -88,6 +88,7 @@ class CitationRef(BaseModel):
     form_type: str | None = None
     section_code: str | None = None
     section_label: str | None = None
+    period_of_report: str | None = None
     period_start_date: date | None = None
     period_end_date: date | None = None
     period_label: str | None = None

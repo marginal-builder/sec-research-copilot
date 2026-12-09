@@ -199,6 +199,7 @@ class CopilotOrchestrator:
                 as_of_cutoff=cutoff,
                 route_taken="blocked_guardrail",
                 verifier_passed=False,
+                verifier_status="FAIL",
             )
         active_store = store or self._store
         now_utc = datetime.now(tz=UTC)

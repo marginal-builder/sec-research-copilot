@@ -47,6 +47,17 @@ _KPI_CANONICAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_EXECUTIVE_BRIEF_RE = re.compile(
+    r"(?i)\b(?:what\s+should\s+i\s+know|overview|key\s+takeaways?|"
+    r"brief\s+me|summari[sz]e|tell\s+me\s+about|highlights?|executive\s+brief)\b"
+)
+
+
+def is_executive_brief_query(query: str) -> bool:
+    """Return True when the query is a broad open-ended executive-brief request."""
+    return bool(_EXECUTIVE_BRIEF_RE.search(query.strip()))
+
+
 def extract_fiscal_period_and_kpi(query: str) -> tuple[str | None, str | None]:
     """Deterministically extract fiscal period (e.g. ``Q3_FY2026``) and canonical KPI."""
     q = query.strip()
@@ -159,7 +170,15 @@ def plan_query_facets(
         sub_queries.append("MD&A revenue gross margin capex inventory commitments")
 
     if not themes:
-        themes = ["Key Findings", "Financial Exposure & Operations"]
+        if is_executive_brief_query(q):
+            themes = ["Key Findings", "Financial Exposure & Operations"]
+            fin_sq = "revenue operating income gross margin cash flow capex outlook"
+            risk_sq = "risk factors export controls supply chain concentration competition"
+            if geo_ctx:
+                risk_sq = f"{geo_ctx} {risk_sq}"
+            sub_queries.extend([fin_sq, risk_sq])
+        else:
+            themes = ["Key Findings", "Financial Exposure & Operations"]
 
     seen: set[str] = set()
     unique_qs: list[str] = []

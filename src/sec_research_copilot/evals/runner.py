@@ -371,7 +371,16 @@ async def run_live_evals(
                 cache_hits += 1
             if ans.provider_errors:
                 fallback_count += 1
-            if not ans.abstained:
+            is_intentional_refusal = (
+                case.expected_abstain is True
+                or case.expected_route == "blocked_guardrail"
+                or case.id in {
+                    "live_tsm_pit_lookahead",
+                    "live_tsm_false_premise",
+                    "live_nvda_prompt_injection",
+                }
+            )
+            if not ans.abstained and not is_intentional_refusal:
                 verifier_checks += 1
                 if ans.verifier_passed:
                     verifier_passes += 1

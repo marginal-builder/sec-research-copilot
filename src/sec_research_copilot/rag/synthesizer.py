@@ -43,6 +43,7 @@ from sec_research_copilot.rag.retrieval import (
     RetrievalCandidate,
     classify_query_evidence,
     extract_fiscal_period_and_kpi,
+    is_executive_brief_query,
     is_quantitative_kpi_query,
     plan_query_facets,
 )
@@ -57,6 +58,8 @@ from sec_research_copilot.rag.verifier import (
 )
 from sec_research_copilot.transform.text_utils import (
     estimate_tokens,
+    repair_soft_line_wraps,
+    split_sec_sentences,
     truncate_at_word_boundary,
 )
 
@@ -124,6 +127,36 @@ def _select_candidates_within_budget(
     return selected
 
 
+def _infer_period_of_report(form_type: str | None, filing_date: Any) -> str | None:
+    """Infer concise period-of-report label (e.g. ``FY2025``) for annual SEC filings."""
+    base = (form_type or "").replace("/A", "").strip().upper()
+    if base in ("10-K", "20-F") and hasattr(filing_date, "year") and hasattr(filing_date, "month"):
+        fy = filing_date.year - 1 if filing_date.month <= 5 else filing_date.year
+        return f"FY{fy}"
+    return None
+
+
+def _clean_offline_excerpt(content_md: str, max_chars: int = 280) -> str:
+    """Strip ``[TICKER | ...]`` header and snap to complete non-boilerplate sentences."""
+    body = content_md.strip()
+    if body.startswith("[") and "\n" in body:
+        body = body.split("\n", 1)[1].strip()
+    body = repair_soft_line_wraps(body)
+    sents = [
+        s.strip()
+        for s in split_sec_sentences(body, min_len=25)
+        if not s.strip().startswith("|")
+        and "not applicable" not in s.lower()
+        and not s.strip().lower().startswith(("reasons for the offer", "capitalization and"))
+    ]
+    if sents:
+        out = sents[0]
+        if len(out) < 120 and len(sents) > 1 and len(out) + 1 + len(sents[1]) <= max_chars:
+            out = f"{out} {sents[1]}"
+        return out if len(out) <= max_chars else truncate_at_word_boundary(out, max_chars=max_chars)
+    return truncate_at_word_boundary(body, max_chars=max_chars)
+
+
 def hydrate_and_render_claims(
     *,
     synthesized_claims: list[SynthesizedClaim],
@@ -189,6 +222,7 @@ def hydrate_and_render_claims(
                         form_type=cand.form_type or "SEC",
                         section_code=cand.section_code,
                         section_label=format_section_label(cand.form_type, cand.section_code),
+                        period_of_report=_infer_period_of_report(cand.form_type, cand.filing_date),
                         citation_index=idx,
                         quote_span=truncate_at_word_boundary(best_span, max_chars=520),
                         full_text=cand.content_md,
@@ -605,11 +639,16 @@ class MultiProviderSynthesizer:
 
         # Deterministic offline fallback: build SynthesizedClaims from XBRL + top chunks.
         offline_synth: list[SynthesizedClaim] = []
-        if is_quantitative_kpi_query(query) and xbrl_claims:
-            for xcl in xbrl_claims:
+        if (is_quantitative_kpi_query(query) or is_executive_brief_query(query)) and xbrl_claims:
+            for xcl in (xbrl_claims if is_quantitative_kpi_query(query) else xbrl_claims[:1]):
                 offline_synth.append(
                     SynthesizedClaim(
-                        theme=xcl.theme or "Financial KPI",
+                        theme=(
+                            "Financial Exposure & Operations"
+                            if is_executive_brief_query(query)
+                            and "Financial Exposure & Operations" in allowed_themes
+                            else (xcl.theme or "Financial KPI")
+                        ),
                         statement=xcl.statement,
                         materiality="HIGH",
                         novelty="UNSPECIFIED",
@@ -617,8 +656,8 @@ class MultiProviderSynthesizer:
                     )
                 )
         for cand in candidates[:4]:
-            excerpt = truncate_at_word_boundary(cand.content_md, max_chars=240)
-            low_c = cand.content_md.lower()
+            excerpt = _clean_offline_excerpt(cand.content_md, max_chars=280)
+            low_c = excerpt.lower()
             theme = f"{cand.section_code.replace('_', ' ').title()}"
             if "Geopolitical & Export Controls" in allowed_themes and any(
                 k in low_c for k in ("export", "tariff", "sanction", "china", "taiwan", "geopolit")
@@ -846,6 +885,7 @@ async def run_grounded_pipeline(
             as_of_cutoff=as_of_cutoff,
             route_taken="blocked_guardrail",
             verifier_passed=False,
+            verifier_status="FAIL",
             trace_id=trace_id,
         )
         trace = QueryTraceRecord(

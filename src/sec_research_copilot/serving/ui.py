@@ -157,6 +157,8 @@ def render_index_html() -> str:
 
       answerBox.textContent = "Streaming grounded response...";
       citList.innerHTML = "";
+      const flagStatusEl = document.getElementById("flag-status");
+      if (flagStatusEl) flagStatusEl.textContent = "";
       flagBtn.disabled = true;
       if (submitBtn) submitBtn.disabled = true;
 
@@ -164,7 +166,7 @@ def render_index_html() -> str:
       if (tiingoToken) headers["X-Tiingo-Token"] = tiingoToken;
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 45000);
+      const timeoutId = setTimeout(() => controller.abort(), 90000);
       let receivedTerminalFrame = false;
 
       try {
@@ -306,6 +308,9 @@ def render_index_html() -> str:
                 ordered.forEach((c, i) => {
                   const idx = c.citation_index || (i + 1);
                   const formLabel = c.form_type ? ("Form " + c.form_type) : "Filing";
+                  const reportPeriod = c.period_of_report
+                    ? (" &middot; " + escapeHtml(c.period_of_report))
+                    : "";
                   const secText = c.section_label || sectionLabel(c.form_type, c.section_code);
                   const periodEnd = c.period_end_date
                     ? (" ended " + escapeHtml(c.period_end_date))
@@ -322,7 +327,7 @@ def render_index_html() -> str:
                       escapeHtml(c.full_text) + "</pre></details>"
                     : "";
                   drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
-                    "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
+                    "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) + reportPeriod +
                     " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
                     escapeHtml(secText) + periodTxt +
                     " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
@@ -343,7 +348,7 @@ def render_index_html() -> str:
         }
       } catch (err) {
         if (err && err.name === "AbortError") {
-          answerBox.textContent = "Error: Request timed out after 45s. Please try again.";
+          answerBox.textContent = "Error: Request timed out after 90s. Please try again.";
         } else {
           answerBox.textContent = "Error: " + (err && err.message ? err.message : String(err));
         }

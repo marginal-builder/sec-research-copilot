@@ -234,6 +234,10 @@ def extract_sections_from_markdown(markdown_text: str, form_type: str) -> list[E
             if extracted is not None:
                 break
         if extracted is not None:
+            if extracted.section_code == "RISK_FACTORS":
+                extracted = extracted.model_copy(
+                    update={"content_md": strip_item3_boilerplate(extracted.content_md)}
+                )
             sections.append(extracted)
     return sections
 
@@ -253,11 +257,38 @@ class FallbackHtmlFilingParser:
         ]
 
 
+_ITEM3_BOILERPLATE_RE = re.compile(
+    r"(?is)^\s*(?:#+\s*)?(?:ITEM\s+3\.?\s+KEY\s+INFORMATION\b.*?"
+    r"(?:D\.?\s*Risk\s+Factors\b|(?=\bRisk\s+Factors\b))"
+    r"|A\.?\s*\[Reserved\]\s*"
+    r"|B\.?\s*Capitalization\s+and\s+Indebtedness\.?\s*(?:Not\s+applicable\.?)?\s*"
+    r"|C\.?\s*Reasons\s+for\s+the\s+Offer\s+and\s+Use\s+of\s+Proceeds\.?\s*(?:Not\s+applicable\.?)?\s*"
+    r"|We\s+wish\s+to\s+caution\s+readers\b.*?(?:\n\n|\Z))"
+)
+
+
+def strip_item3_boilerplate(text: str) -> str:
+    """Strip pre-Risk-Factors Form 20-F Item 3 boilerplate headings and 'Not applicable' intros."""
+    cleaned = text
+    for _ in range(3):
+        updated = _ITEM3_BOILERPLATE_RE.sub("", cleaned).lstrip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = re.sub(
+        r"(?im)^.*?(?:Capitalization and Indebtedness|Reasons for the Offer and Use of Proceeds)"
+        r"\.?\s*(?:Not applicable\.?)?\s*$",
+        "",
+        cleaned,
+    )
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
 def _clean_edgartools_markdown(md_text: str) -> str:
     """Normalize edgartools Markdown escapes, SEC page artifacts, and blank lines."""
     cleaned = md_text.replace("\\-", "-").replace("\\.", ".")
     cleaned = re.sub(r"[\u00a0\u2000-\u200b\ufeff]", " ", cleaned)
-    return scrub_sec_page_artifacts(cleaned)
+    return strip_item3_boilerplate(scrub_sec_page_artifacts(cleaned))
 
 
 def _match_edgartools_section(

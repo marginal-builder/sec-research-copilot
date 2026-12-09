@@ -370,3 +370,50 @@ async def test_cloudflare_embedder_returns_l2_normalized_768d_vectors(
     assert len(vec) == EMBEDDING_DIMS
     norm = math.sqrt(sum(v * v for v in vec))
     assert abs(norm - 1.0) < 1e-6
+
+
+def test_executive_brief_routing_expands_financial_and_risk_facets() -> None:
+    from sec_research_copilot.rag.retrieval import is_executive_brief_query, plan_query_facets
+
+    assert is_executive_brief_query("what should i know")
+    sub_qs, themes = plan_query_facets(
+        "what should i know", domicile_country="Taiwan", sector_role="Foundry"
+    )
+    assert themes == ["Key Findings", "Financial Exposure & Operations"]
+    assert len(sub_qs) == 3
+    assert any("revenue" in sq and "margin" in sq for sq in sub_qs)
+    assert any("Taiwan" in sq and "export controls" in sq for sq in sub_qs)
+
+
+def test_clean_offline_excerpt_strips_bracket_header_and_boilerplate() -> None:
+    from sec_research_copilot.rag.synthesizer import _clean_offline_excerpt
+
+    raw = (
+        "[TSM | 20-F | filed 2026-04-16 | RISK_FACTORS | Item 3.D Risk Factors]\n"
+        "Reasons for the Offer and Use of Proceeds. Not applicable. "
+        "Export controls may restrict shipments of advanced ICs to specified destinations. "
+        "This could materially reduce our revenue."
+    )
+    cleaned = _clean_offline_excerpt(raw, max_chars=280)
+    assert not cleaned.startswith("[TSM")
+    assert "Not applicable" not in cleaned
+    assert cleaned.startswith("Export controls may restrict shipments")
+
+
+def test_strip_item3_boilerplate_removes_20f_preamble() -> None:
+    from sec_research_copilot.transform.sections import strip_item3_boilerplate
+
+    raw = (
+        "ITEM 3. KEY INFORMATION\n"
+        "A. [Reserved]\n"
+        "B. Capitalization and Indebtedness. Not applicable.\n"
+        "C. Reasons for the Offer and Use of Proceeds. Not applicable.\n"
+        "D. Risk Factors\n"
+        "We wish to caution readers that forward-looking statements involve risks.\n\n"
+        "Our operations are concentrated in Taiwan and exposed to natural disasters."
+    )
+    cleaned = strip_item3_boilerplate(raw)
+    assert "Reasons for the Offer" not in cleaned
+    assert "Capitalization and Indebtedness" not in cleaned
+    assert "We wish to caution readers" not in cleaned
+    assert "Our operations are concentrated in Taiwan" in cleaned
