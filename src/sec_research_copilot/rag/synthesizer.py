@@ -548,7 +548,9 @@ class MultiProviderSynthesizer:
                 risk_diffs=risk_diffs,
                 requested_fiscal_period=requested_fiscal_period,
             )
-            return hydrated, route, provider_errors, len(payload.claims)
+            if not hydrated.abstained:
+                return hydrated, route, provider_errors, len(payload.claims)
+            provider_errors[f"{route}_hydration"] = "0_entailed_claims"
 
         # Deterministic offline fallback: build SynthesizedClaims from XBRL + top chunks.
         offline_synth: list[SynthesizedClaim] = []
