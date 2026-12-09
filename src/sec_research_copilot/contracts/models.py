@@ -91,6 +91,7 @@ class CitationRef(BaseModel):
     period_end_date: date | None = None
     period_label: str | None = None
     citation_index: int | None = None
+    full_text: str | None = None
 
 
 class ClaimWithCitation(BaseModel):
@@ -133,7 +134,28 @@ class CitationAnswer(BaseModel):
     as_of_cutoff: datetime | None = None
     route_taken: str | None = None
     provider_errors: dict[str, str] = Field(default_factory=dict)
+    verifier_passed: bool = True
+    cache_hit: bool = False
+    trace_id: str | None = None
     compliance_notice: str = "Research only, not investment advice."
+
+
+class QueryTraceRecord(BaseModel):
+    """Telemetry record persisted to ``ops_query_traces`` (zero PII/secrets)."""
+
+    trace_id: str
+    query_text: str
+    as_of_cutoff: datetime | None = None
+    route_taken: str
+    provider_errors: dict[str, str] = Field(default_factory=dict)
+    reranker_skipped: bool = False
+    prompt_guard_degraded: bool = False
+    cache_hit: bool = False
+    abstained: bool = False
+    raw_claims_count: int = 0
+    verified_claims_count: int = 0
+    latency_ms: float = 0.0
+    token_count: int = 0
 
 
 class RiskDiffMode(StrEnum):

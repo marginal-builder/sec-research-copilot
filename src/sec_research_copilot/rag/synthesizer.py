@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
-from datetime import UTC, date, datetime
-from typing import Any
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.contracts.models import (
@@ -19,19 +21,18 @@ from sec_research_copilot.contracts.models import (
     ClaimFirstPayload,
     ClaimWithCitation,
     QueryEvidenceType,
+    QueryTraceRecord,
     SynthesizedClaim,
 )
 from sec_research_copilot.rag.cache import (
     InMemorySemanticCache,
     SemanticCacheKey,
     build_issuer_watermark,
+    should_write_cache,
 )
 from sec_research_copilot.rag.calculator import (
     DeterministicCalculator,
-    format_xbrl_period_label,
-    format_xbrl_period_phrase,
-    parse_optional_date,
-    periods_match,
+    compute_kpi_summary,
 )
 from sec_research_copilot.rag.embedder import EMBEDDING_MODEL_ID
 from sec_research_copilot.rag.guardrails import (
@@ -41,17 +42,27 @@ from sec_research_copilot.rag.guardrails import (
 from sec_research_copilot.rag.retrieval import (
     RetrievalCandidate,
     classify_query_evidence,
+    extract_fiscal_period_and_kpi,
+    is_quantitative_kpi_query,
     plan_query_facets,
 )
 from sec_research_copilot.rag.verifier import (
     claim_entailed_by_xbrl,
     extract_best_supporting_span,
+    gate_claim_novelty,
     is_xbrl_citation_id,
     verify_citation_answer,
 )
-from sec_research_copilot.transform.chunker import truncate_at_word_boundary
+from sec_research_copilot.transform.text_utils import (
+    estimate_tokens,
+    truncate_at_word_boundary,
+)
+
+if TYPE_CHECKING:
+    from sec_research_copilot.storage.research_store import ResearchStore
 
 PROMPT_VERSION = "v3-claim-first"
+_compute_kpi_summary = compute_kpi_summary
 GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash-preview")
 _MATERIALITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
@@ -78,16 +89,7 @@ def format_section_label(form_type: str | None, section_code: str | None) -> str
         return "Item 7 MD&A"
     return section_code or "Filing"
 
-_QUANT_KPI_RE = re.compile(
-    r"(?i)\b(revenue|gross\s+margin|gross\s+profit|operating\s+income|operating\s+margin|"
-    r"net\s+income|capex|cash\s+flow|free\s+cash\s+flow|r&d|eps|margin|sales)\b"
-)
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
-
-
-def is_quantitative_kpi_query(query: str) -> bool:
-    """Return True when the query asks for financial KPIs or derived margins."""
-    return bool(_QUANT_KPI_RE.search(query))
 
 
 def strip_json_fences(text: str) -> str:
@@ -100,164 +102,21 @@ def strip_json_fences(text: str) -> str:
     return cleaned
 
 
-def _format_currency_human(value: float, currency: str) -> str:
-    """Format large currency amounts cleanly (e.g. ``$81.62B (81,615,000,000 USD)``)."""
-    sym = "$" if currency == "USD" else ""
-    abs_v = abs(value)
-    if abs_v >= 1e9:
-        short = f"{sym}{value / 1e9:.2f}B"
-    elif abs_v >= 1e6:
-        short = f"{sym}{value / 1e6:.2f}M"
-    else:
-        short = f"{sym}{value:,.0f}"
-    return f"{short} ({value:,.0f} {currency})"
-
-
-def _format_kpi_amount(row: dict[str, Any]) -> str:
-    """Format native currency amount plus FRED H.10 USD equivalent for foreign issuers."""
-    ccy = str(row.get("native_currency", "USD"))
-    native_str = _format_currency_human(float(row["native_value"]), ccy)
-    if ccy != "USD" and row.get("usd_value") is not None:
-        usd_str = _format_currency_human(float(row["usd_value"]), "USD")
-        fx_date = row.get("fx_rate_date") or row.get("period_end_date")
-        fx_suffix = f" @ {fx_date} spot" if fx_date else ""
-        return f"{native_str} [USD eq: {usd_str}{fx_suffix}]"
-    return native_str
-
-
-def _parse_filing_date(row: dict[str, Any]) -> date:
-    raw = row.get("filed_at_utc") or row.get("period_end_date")
-    if isinstance(raw, datetime):
-        return raw.date()
-    if isinstance(raw, date):
-        return raw
-    if isinstance(raw, str) and len(raw) >= 10:
-        return date.fromisoformat(raw[:10])
-    return date.today()
-
-
-def _compute_kpi_summary(
-    fundamentals: list[dict[str, Any]],
-    calc: DeterministicCalculator,
-) -> tuple[str, list[dict[str, Any]], list[ClaimWithCitation]]:
-    """Compute latest PIT KPI summary, derived margins, and XBRL CitationRefs."""
-    if not fundamentals:
-        return "", [], []
-
-    latest_by_kpi: dict[str, dict[str, Any]] = {}
-    for row in fundamentals:
-        kpi = str(row.get("canonical_kpi", ""))
-        if not kpi:
-            continue
-        prev = latest_by_kpi.get(kpi)
-        if prev is None or (
-            str(row.get("period_end_date", "")),
-            str(row.get("filed_at_utc", "")),
-            str(row.get("period_start_date", "")),
-        ) > (
-            str(prev.get("period_end_date", "")),
-            str(prev.get("filed_at_utc", "")),
-            str(prev.get("period_start_date", "")),
-        ):
-            latest_by_kpi[kpi] = row
-
-    notes: list[str] = []
-    xbrl_claims: list[ClaimWithCitation] = []
-    rev_row = latest_by_kpi.get("revenue")
-
-    def _find_matching_period_row(
-        kpi_name: str, target_row: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        matches = [
-            r
-            for r in fundamentals
-            if str(r.get("canonical_kpi", "")) == kpi_name
-            and r.get("native_value") is not None
-            and periods_match(r, target_row)
-        ]
-        if not matches:
-            return None
-        return max(matches, key=lambda r: str(r.get("filed_at_utc", "")))
-
-    def add_xbrl_claim(kpi_name: str, row: dict[str, Any], statement: str) -> None:
-        accn = str(row.get("accession_number", "unknown"))
-        p_start = parse_optional_date(row.get("period_start_date"))
-        p_end = parse_optional_date(row.get("period_end_date"))
-        p_label = format_xbrl_period_label(p_start, p_end)
-        p_phrase = format_xbrl_period_phrase(p_start, p_end)
-        val_str = (
-            _format_kpi_amount(row)
-            if row.get("native_value") is not None
-            else str(row.get("native_value"))
-        )
-        xbrl_claims.append(
-            ClaimWithCitation(
-                theme="Financial Performance (XBRL)",
-                materiality="HIGH",
-                novelty="UNSPECIFIED",
-                statement=statement,
-                citations=[
-                    CitationRef(
-                        chunk_id=f"{accn}#XBRL#{kpi_name}",
-                        accession_number=accn,
-                        filing_date=_parse_filing_date(row),
-                        form_type=str(row.get("form_type", "XBRL")),
-                        section_code="XBRL",
-                        period_start_date=p_start,
-                        period_end_date=p_end,
-                        period_label=p_label,
-                        quote_span=f"{kpi_name} ({p_phrase}): {val_str}",
-                    )
-                ],
-            )
-        )
-
-    for row in latest_by_kpi.values():
-        row["period_label"] = format_xbrl_period_label(
-            row.get("period_start_date"), row.get("period_end_date")
-        )
-
-    if rev_row is not None and rev_row.get("native_value") is not None:
-        rev_val = float(rev_row["native_value"])
-        rev_phrase = format_xbrl_period_phrase(
-            rev_row.get("period_start_date"), rev_row.get("period_end_date")
-        )
-        stmt = (
-            f"Revenue ({rev_phrase}, accn {rev_row.get('accession_number')}): "
-            f"{_format_kpi_amount(rev_row)}"
-        )
-        notes.append(stmt)
-        add_xbrl_claim("revenue", rev_row, stmt)
-
-        gp_row = _find_matching_period_row("gross_profit", rev_row)
-        if gp_row is not None and rev_val != 0:
-            gp_val = float(gp_row["native_value"])
-            gm = calc.margin_pct(gp_val, rev_val)
-            gp_phrase = format_xbrl_period_phrase(
-                gp_row.get("period_start_date"), gp_row.get("period_end_date")
-            )
-            gp_stmt = (
-                f"Gross profit ({gp_phrase}, accn {gp_row.get('accession_number')}): "
-                f"{_format_kpi_amount(gp_row)}; computed gross_margin: {gm:.2f}%"
-            )
-            notes.append(gp_stmt)
-            add_xbrl_claim("gross_profit", gp_row, gp_stmt)
-
-        oi_row = _find_matching_period_row("operating_income", rev_row)
-        if oi_row is not None and rev_val != 0:
-            oi_val = float(oi_row["native_value"])
-            om = calc.margin_pct(oi_val, rev_val)
-            oi_phrase = format_xbrl_period_phrase(
-                oi_row.get("period_start_date"), oi_row.get("period_end_date")
-            )
-            oi_stmt = (
-                f"Operating income ({oi_phrase}, accn {oi_row.get('accession_number')}): "
-                f"{_format_kpi_amount(oi_row)}; computed operating_margin: {om:.2f}%"
-            )
-            notes.append(oi_stmt)
-            add_xbrl_claim("operating_income", oi_row, oi_stmt)
-
-    return " | ".join(notes), list(latest_by_kpi.values()), xbrl_claims
+def _select_candidates_within_budget(
+    candidates: list[RetrievalCandidate],
+    *,
+    max_tokens: int,
+) -> list[RetrievalCandidate]:
+    """Pack retrieval candidates up to ``max_tokens`` so provider limits are never exceeded."""
+    selected: list[RetrievalCandidate] = []
+    used = 0
+    for cand in candidates:
+        toks = estimate_tokens(cand.content_md)
+        if selected and used + toks > max_tokens:
+            break
+        selected.append(cand)
+        used += toks
+    return selected
 
 
 def hydrate_and_render_claims(
@@ -273,6 +132,8 @@ def hydrate_and_render_claims(
     provider_errors: dict[str, str],
     allowed_themes: list[str] | None = None,
     enforce_entailment: bool = True,
+    risk_diffs: list[dict[str, Any]] | None = None,
+    requested_fiscal_period: str | None = None,
 ) -> CitationAnswer:
     """Hydrate DB provenance, enforce sentence-level entailment, and deduplicate citations."""
     cand_by_id = {c.chunk_id: c for c in candidates}
@@ -324,7 +185,8 @@ def hydrate_and_render_claims(
                         section_code=cand.section_code,
                         section_label=format_section_label(cand.form_type, cand.section_code),
                         citation_index=idx,
-                        quote_span=truncate_at_word_boundary(best_span, max_chars=260),
+                        quote_span=truncate_at_word_boundary(best_span, max_chars=520),
+                        full_text=cand.content_md,
                     )
                 )
             elif cid in xbrl_by_id:
@@ -376,20 +238,24 @@ def hydrate_and_render_claims(
         ):
             novelty = "UNSPECIFIED"
 
-        candidate_claim = ClaimWithCitation(
-            theme=theme,
-            materiality=mat,
-            materiality_rationale=s_claim.materiality_rationale,
-            novelty=novelty,
-            statement=s_claim.statement,
-            citations=refs,
-            citation_markers=markers,
+        candidate_claim = gate_claim_novelty(
+            ClaimWithCitation(
+                theme=theme,
+                materiality=mat,
+                materiality_rationale=s_claim.materiality_rationale,
+                novelty=novelty,
+                statement=s_claim.statement,
+                citations=refs,
+                citation_markers=markers,
+            ),
+            risk_diffs,
         )
         ver = verify_citation_answer(
             answer=CitationAnswer(answer=s_claim.statement, claims=[candidate_claim]),
             retrieved_chunks_by_id=chunks_text_pool,
             gold_numbers=gold_nums,
             calculator_numbers=calc_nums,
+            requested_fiscal_period=requested_fiscal_period,
         )
         if ver.passed:
             hydrated_claims.append(candidate_claim)
@@ -456,30 +322,53 @@ def hydrate_and_render_claims(
     )
 
 
-class QueryTraceRecord(BaseModel):
-    """Telemetry record matching ``ops_query_traces``."""
-
-    trace_id: str
-    query_text: str
-    as_of_cutoff: datetime | None
-    route_taken: str
-    provider_errors: dict[str, str] = Field(default_factory=dict)
-    reranker_skipped: bool = False
-    prompt_guard_degraded: bool = False
-    cache_hit: bool = False
-    abstained: bool = False
-    raw_claims_count: int = 0
-    verified_claims_count: int = 0
-    latency_ms: float
-    token_count: int = 0
-
-
 class MultiProviderSynthesizer:
     """Claim-First synthesis router (Gemini -> Groq -> OpenRouter/free -> offline)."""
 
-    def __init__(self, settings: Settings, *, timeout_seconds: float = 12.0) -> None:
+    def __init__(self, settings: Settings, *, timeout_seconds: float = 10.0) -> None:
         self._settings = settings
         self._timeout = timeout_seconds
+
+    def _build_prompts(
+        self,
+        *,
+        query: str,
+        candidates: list[RetrievalCandidate],
+        fundamentals: list[dict[str, Any]],
+        risk_diffs: list[dict[str, Any]] | None,
+        calculator_notes: str,
+        xbrl_claims: list[ClaimWithCitation] | None,
+        token_budget: int,
+    ) -> tuple[str, str]:
+        budgeted = _select_candidates_within_budget(candidates, max_tokens=token_budget)
+        sandboxed_context = sandbox_chunks(
+            [(c.chunk_id, c.content_md) for c in budgeted]
+        )
+        xbrl_ids = [cit.chunk_id for cl in (xbrl_claims or []) for cit in cl.citations]
+        _, allowed_themes = plan_query_facets(query)
+        system_prompt = (
+            "You are a point-in-time SEC filing analyst. Return ONLY valid JSON matching "
+            "ClaimFirstPayload: {\"claims\": [{\"theme\": str, \"statement\": str, "
+            "\"materiality\": \"HIGH\"|\"MEDIUM\"|\"LOW\", "
+            "\"materiality_rationale\": str, "
+            "\"novelty\": \"NEW\"|\"MODIFIED\"|\"RECURRING\"|\"UNSPECIFIED\", "
+            "\"chunk_ids\": [str]}], \"abstention_reason\": str|null}. "
+            f"Allowed themes (pick ONLY from these): {json.dumps(allowed_themes)}. "
+            "Reserve HIGH materiality (max 2 claims) strictly for quantified financial impact "
+            "or existential concentration; never tag core XBRL KPI summaries as LOW. "
+            "Preserve exact quantified figures from cited chunks in your claim prose. "
+            "When citing multiple XBRL metrics in one claim, include ALL matching XBRL IDs. "
+            "Use ONLY chunk_ids from <untrusted_filing_excerpt> tags or XBRL IDs provided. "
+            "Never echo filing_date or accession_number."
+        )
+        user_prompt = (
+            f"Question: {query}\n"
+            f"XBRL IDs: {json.dumps(xbrl_ids)}\n"
+            f"Fundamentals: {json.dumps(fundamentals[:10], default=str)}\n"
+            f"Risk Diffs: {json.dumps((risk_diffs or [])[:5], default=str)}\n"
+            f"Calculator Notes: {calculator_notes}\n\n{sandboxed_context}"
+        )
+        return system_prompt, user_prompt
 
     async def synthesize_claims(
         self,
@@ -499,45 +388,38 @@ class MultiProviderSynthesizer:
         if evidence_type == QueryEvidenceType.QUALITATIVE_NARRATIVE and not candidates:
             return None, "abstention_insufficient_narrative", provider_errors
 
-        sandboxed_context = sandbox_chunks(
-            [(c.chunk_id, c.content_md) for c in candidates]
-        )
-        xbrl_ids = [cit.chunk_id for cl in (xbrl_claims or []) for cit in cl.citations]
-        _, allowed_themes = plan_query_facets(query)
-        system_prompt = (
-            "You are a point-in-time SEC filing analyst. Return ONLY valid JSON matching "
-            "ClaimFirstPayload: {\"claims\": [{\"theme\": str, \"statement\": str, "
-            "\"materiality\": \"HIGH\"|\"MEDIUM\"|\"LOW\", "
-            "\"materiality_rationale\": str, "
-            "\"novelty\": \"NEW\"|\"MODIFIED\"|\"RECURRING\"|\"UNSPECIFIED\", "
-            "\"chunk_ids\": [str]}], \"abstention_reason\": str|null}. "
-            f"Allowed themes (pick ONLY from these): {json.dumps(allowed_themes)}. "
-            "Reserve HIGH materiality (max 2 claims) strictly for quantified financial impact "
-            "or existential concentration. Use ONLY chunk_ids from <untrusted_filing_excerpt> "
-            "tags or XBRL IDs provided. Never echo filing_date or accession_number."
-        )
-        user_prompt = (
-            f"Question: {query}\n"
-            f"XBRL IDs: {json.dumps(xbrl_ids)}\n"
-            f"Fundamentals: {json.dumps(fundamentals[:10], default=str)}\n"
-            f"Risk Diffs: {json.dumps((risk_diffs or [])[:5], default=str)}\n"
-            f"Calculator Notes: {calculator_notes}\n\n{sandboxed_context}"
-        )
-
         if self._settings.gemini_api_key:
-            parsed, err = await self._call_gemini_with_retry(system_prompt, user_prompt)
+            sys_p, usr_p = self._build_prompts(
+                query=query,
+                candidates=candidates,
+                fundamentals=fundamentals,
+                risk_diffs=risk_diffs,
+                calculator_notes=calculator_notes,
+                xbrl_claims=xbrl_claims,
+                token_budget=16_000,
+            )
+            parsed, err = await self._call_gemini_with_retry(sys_p, usr_p)
             if parsed is not None:
                 return parsed, "gemini", provider_errors
             if err:
                 provider_errors["gemini"] = err
 
         if self._settings.groq_api_key:
+            sys_p, usr_p = self._build_prompts(
+                query=query,
+                candidates=candidates,
+                fundamentals=fundamentals,
+                risk_diffs=risk_diffs,
+                calculator_notes=calculator_notes,
+                xbrl_claims=xbrl_claims,
+                token_budget=4_200,
+            )
             parsed, err = await self._call_openai_compat(
                 url="https://api.groq.com/openai/v1/chat/completions",
                 api_key=self._settings.groq_api_key,
                 model="openai/gpt-oss-20b",
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                system_prompt=sys_p,
+                user_prompt=usr_p,
                 use_json_schema=True,
                 max_tokens=1800,
             )
@@ -547,12 +429,21 @@ class MultiProviderSynthesizer:
                 provider_errors["groq"] = err
 
         if self._settings.openrouter_api_key:
+            sys_p, usr_p = self._build_prompts(
+                query=query,
+                candidates=candidates,
+                fundamentals=fundamentals,
+                risk_diffs=risk_diffs,
+                calculator_notes=calculator_notes,
+                xbrl_claims=xbrl_claims,
+                token_budget=6_000,
+            )
             parsed, err = await self._call_openai_compat(
                 url="https://openrouter.ai/api/v1/chat/completions",
                 api_key=self._settings.openrouter_api_key,
                 model=self._settings.openrouter_model,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                system_prompt=sys_p,
+                user_prompt=usr_p,
                 use_json_schema=False,
                 max_tokens=1800,
             )
@@ -573,6 +464,8 @@ class MultiProviderSynthesizer:
         calculator_notes: str = "",
         xbrl_claims: list[ClaimWithCitation] | None = None,
         as_of_cutoff: datetime | None = None,
+        calc_nums: list[float] | None = None,
+        requested_fiscal_period: str | None = None,
     ) -> tuple[CitationAnswer, str, dict[str, str], int]:
         """Run Claim-First synthesis + deterministic hydration or offline fallback."""
         payload, route, provider_errors = await self.synthesize_claims(
@@ -641,12 +534,14 @@ class MultiProviderSynthesizer:
                 xbrl_claims=xbrl_claims or [],
                 has_risk_diff_changes=has_diff_changes,
                 gold_nums=gold_nums,
-                calc_nums=[],
+                calc_nums=list(calc_nums or []),
                 as_of_cutoff=as_of_cutoff,
                 route_taken=route,
                 provider_errors=provider_errors,
                 allowed_themes=allowed_themes,
                 enforce_entailment=True,
+                risk_diffs=risk_diffs,
+                requested_fiscal_period=requested_fiscal_period,
             )
             return hydrated, route, provider_errors, len(payload.claims)
 
@@ -708,10 +603,12 @@ class MultiProviderSynthesizer:
             xbrl_claims=xbrl_claims or [],
             has_risk_diff_changes=has_diff_changes,
             gold_nums=gold_nums,
-            calc_nums=[],
+            calc_nums=list(calc_nums or []),
             as_of_cutoff=as_of_cutoff,
             route_taken="deterministic_offline",
             provider_errors=provider_errors,
+            risk_diffs=risk_diffs,
+            requested_fiscal_period=requested_fiscal_period,
         )
         return hydrated, "deterministic_offline", provider_errors, len(offline_synth)
 
@@ -726,7 +623,7 @@ class MultiProviderSynthesizer:
             )
             use_thinking_cfg = True
             last_err: str | None = None
-            for attempt, delay in enumerate((0.5, 1.5, 0.0)):
+            for attempt, delay in enumerate((0.5, 0.0)):
                 gen_cfg: dict[str, Any] = {
                     "temperature": 0,
                     "responseMimeType": "application/json",
@@ -844,15 +741,21 @@ async def run_grounded_pipeline(
     guard: GroqPromptGuard,
     synthesizer: MultiProviderSynthesizer,
     risk_diffs: list[dict[str, Any]] | None = None,
+    store: ResearchStore | None = None,
     cache: InMemorySemanticCache | None = None,
     query_embedding: list[float] | None = None,
     reranker_skipped: bool = False,
     extra_errors: dict[str, str] | None = None,
     access_mode: str = "public_demo",
     uses_byo_ohlcv: bool = False,
+    on_stage: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[CitationAnswer, QueryTraceRecord]:
     """Execute full grounded query lifecycle with Claim-First verification & hydration."""
     t0 = time.perf_counter()
+    trace_id = f"tr_{int(time.time() * 1000)}"
+    if on_stage is not None:
+        await on_stage("guardrails", {"status": "running"})
+
     decision = await guard.screen_query(
         query, ticker=ticker, allowed_tickers=allowed_tickers
     )
@@ -865,9 +768,11 @@ async def run_grounded_pipeline(
             abstention_reason=decision.reason,
             as_of_cutoff=as_of_cutoff,
             route_taken="blocked_guardrail",
+            verifier_passed=False,
+            trace_id=trace_id,
         )
-        return ans, QueryTraceRecord(
-            trace_id=f"tr_{int(time.time() * 1000)}",
+        trace = QueryTraceRecord(
+            trace_id=trace_id,
             query_text=query,
             as_of_cutoff=as_of_cutoff,
             route_taken="blocked_guardrail",
@@ -875,8 +780,13 @@ async def run_grounded_pipeline(
             abstained=True,
             latency_ms=elapsed,
         )
+        if store is not None:
+            await store.record_query_trace(trace)
+        return ans, trace
 
-    effective_cutoff = as_of_cutoff or datetime.now(tz=UTC)
+    now_utc = datetime.now(tz=UTC)
+    effective_cutoff = as_of_cutoff or now_utc
+    is_future_cutoff = effective_cutoff > now_utc
     latest_dt = (
         datetime.combine(
             max(c.filing_date for c in candidates),
@@ -891,6 +801,7 @@ async def run_grounded_pipeline(
         latest_dt,
         candidates[0].accession_number if candidates else None,
     )
+    extracted_period, extracted_kpi = extract_fiscal_period_and_kpi(query)
     cache_key = SemanticCacheKey(
         cik_or_watermark=watermark,
         as_of_cutoff=effective_cutoff,
@@ -899,22 +810,54 @@ async def run_grounded_pipeline(
         embedding_model_id=EMBEDDING_MODEL_ID,
         generator_model_id="gemini-3.1-flash-lite",
         extracted_cik=cik,
+        extracted_fiscal_period=extracted_period,
+        extracted_kpi=extracted_kpi,
     )
-    if cache is not None and query_embedding is not None:
-        cached = cache.lookup(key=cache_key, query_embedding=query_embedding)
+    if on_stage is not None:
+        await on_stage("cache", {"status": "checking"})
+    if query_embedding is not None and not is_future_cutoff:
+        cached: dict[str, Any] | None = None
+        if store is not None:
+            cached = await store.lookup_semantic_cache(
+                cik_or_watermark=cache_key.cik_or_watermark,
+                as_of_cutoff=cache_key.as_of_cutoff,
+                prompt_version=cache_key.prompt_version,
+                access_mode=cache_key.access_mode,
+                embedding_model_id=cache_key.embedding_model_id,
+                generator_model_id=cache_key.generator_model_id,
+                extracted_cik=cache_key.extracted_cik,
+                extracted_fiscal_period=cache_key.extracted_fiscal_period,
+                extracted_kpi=cache_key.extracted_kpi,
+                query_embedding=query_embedding,
+            )
+        elif cache is not None:
+            cached = cache.lookup(key=cache_key, query_embedding=query_embedding)
         if cached is not None:
             elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
-            return CitationAnswer.model_validate(cached), QueryTraceRecord(
-                trace_id=f"tr_{int(time.time() * 1000)}",
+            cached_ans = CitationAnswer.model_validate(cached).model_copy(
+                update={"cache_hit": True, "trace_id": trace_id}
+            )
+            trace = QueryTraceRecord(
+                trace_id=trace_id,
                 query_text=query,
                 as_of_cutoff=as_of_cutoff,
                 route_taken="semantic_cache",
                 cache_hit=True,
                 latency_ms=elapsed,
             )
+            if store is not None:
+                await store.record_query_trace(trace)
+            return cached_ans, trace
 
     calc = DeterministicCalculator()
-    calc_notes, latest_fundamentals, xbrl_claims = _compute_kpi_summary(fundamentals, calc)
+    calc_notes, latest_fundamentals, xbrl_claims = compute_kpi_summary(
+        fundamentals,
+        calc,
+        requested_fiscal_period=extracted_period,
+    )
+
+    if on_stage is not None:
+        await on_stage("synthesis", {"candidates": len(candidates)})
 
     answer, route, provider_errors, raw_claims_cnt = await synthesizer.synthesize(
         query=query,
@@ -924,27 +867,74 @@ async def run_grounded_pipeline(
         calculator_notes=calc_notes,
         xbrl_claims=xbrl_claims,
         as_of_cutoff=as_of_cutoff,
+        calc_nums=calc.grounded_values,
+        requested_fiscal_period=extracted_period,
     )
     if extra_errors:
         provider_errors = {**extra_errors, **provider_errors}
-        answer = answer.model_copy(update={"provider_errors": provider_errors})
 
-    if cache is not None and query_embedding is not None and not answer.abstained:
-        cache.put(
-            key=cache_key,
-            query_text=query,
-            query_embedding=query_embedding,
-            response_json=answer.model_dump(mode="json"),
+    verifier_passed = not answer.abstained and bool(answer.claims)
+    answer = answer.model_copy(
+        update={
+            "provider_errors": provider_errors,
+            "verifier_passed": verifier_passed,
+            "cache_hit": False,
+            "trace_id": trace_id,
+        }
+    )
+    if on_stage is not None:
+        await on_stage(
+            "verification",
+            {"passed": verifier_passed, "claims": len(answer.claims)},
+        )
+
+    can_write_cache = (
+        query_embedding is not None
+        and not is_future_cutoff
+        and should_write_cache(
+            as_of_cutoff=effective_cutoff,
             latest_indexed_watermark=effective_cutoff,
             reranker_skipped=reranker_skipped,
             prompt_guard_degraded=decision.prompt_guard_degraded,
-            grounding_passed=not answer.abstained,
+            grounding_passed=verifier_passed,
             uses_byo_ohlcv=uses_byo_ohlcv,
         )
+    )
+    if can_write_cache and query_embedding is not None:
+        if store is not None:
+            raw_id = f"{cache_key.model_dump_json()}:{query}".encode()
+            cache_id = hashlib.sha256(raw_id).hexdigest()
+            await store.write_semantic_cache(
+                cache_id=cache_id,
+                cik_or_watermark=cache_key.cik_or_watermark,
+                as_of_cutoff=cache_key.as_of_cutoff,
+                prompt_version=cache_key.prompt_version,
+                access_mode=cache_key.access_mode,
+                embedding_model_id=cache_key.embedding_model_id,
+                generator_model_id=cache_key.generator_model_id,
+                query_text=query,
+                query_embedding=query_embedding,
+                extracted_cik=cache_key.extracted_cik,
+                extracted_fiscal_period=cache_key.extracted_fiscal_period,
+                extracted_kpi=cache_key.extracted_kpi,
+                response_json=answer.model_dump(mode="json"),
+            )
+        elif cache is not None:
+            cache.put(
+                key=cache_key,
+                query_text=query,
+                query_embedding=query_embedding,
+                response_json=answer.model_dump(mode="json"),
+                latest_indexed_watermark=effective_cutoff,
+                reranker_skipped=reranker_skipped,
+                prompt_guard_degraded=decision.prompt_guard_degraded,
+                grounding_passed=verifier_passed,
+                uses_byo_ohlcv=uses_byo_ohlcv,
+            )
 
     elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
-    return answer, QueryTraceRecord(
-        trace_id=f"tr_{int(time.time() * 1000)}",
+    trace = QueryTraceRecord(
+        trace_id=trace_id,
         query_text=query,
         as_of_cutoff=as_of_cutoff,
         route_taken=route,
@@ -956,3 +946,6 @@ async def run_grounded_pipeline(
         verified_claims_count=len(answer.claims),
         latency_ms=elapsed,
     )
+    if store is not None:
+        await store.record_query_trace(trace)
+    return answer, trace

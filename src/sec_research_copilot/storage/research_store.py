@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Sequence
@@ -12,7 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from sec_research_copilot.contracts.models import UniverseIssuer
+from sec_research_copilot.contracts.models import QueryTraceRecord, UniverseIssuer
 from sec_research_copilot.rag.retrieval import RetrievalCandidate
 
 
@@ -63,6 +64,48 @@ class ResearchStore(Protocol):
         limit: int = 20,
     ) -> list[RetrievalCandidate]:
         """Return top FTS filing chunks matching ``tsquery_terms`` up to ``as_of_cutoff``."""
+
+    async def lookup_semantic_cache(
+        self,
+        *,
+        cik_or_watermark: str,
+        as_of_cutoff: datetime,
+        prompt_version: str,
+        access_mode: str,
+        embedding_model_id: str,
+        generator_model_id: str,
+        extracted_cik: str | None,
+        extracted_fiscal_period: str | None,
+        extracted_kpi: str | None,
+        query_embedding: list[float],
+        similarity_floor: float = 0.97,
+    ) -> dict[str, Any] | None:
+        """Return cached response JSON if partition matches and cosine >= ``similarity_floor``."""
+
+    async def write_semantic_cache(
+        self,
+        *,
+        cache_id: str,
+        cik_or_watermark: str,
+        as_of_cutoff: datetime,
+        prompt_version: str,
+        access_mode: str,
+        embedding_model_id: str,
+        generator_model_id: str,
+        query_text: str,
+        query_embedding: list[float],
+        extracted_cik: str | None,
+        extracted_fiscal_period: str | None,
+        extracted_kpi: str | None,
+        response_json: dict[str, Any],
+    ) -> None:
+        """Persist a verified response to ``ops_semantic_cache``."""
+
+    async def record_query_trace(self, trace: QueryTraceRecord) -> None:
+        """Persist a sanitized telemetry record to ``ops_query_traces``."""
+
+    async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent query traces ordered by ``created_at_utc DESC``."""
 
 
 def _row_to_candidate(row: dict[str, Any]) -> RetrievalCandidate:
@@ -263,6 +306,154 @@ class PostgresResearchStore:
                 rows = await cur.fetchall()
         return [_row_to_candidate(dict(row)) for row in rows]
 
+    async def lookup_semantic_cache(
+        self,
+        *,
+        cik_or_watermark: str,
+        as_of_cutoff: datetime,
+        prompt_version: str,
+        access_mode: str,
+        embedding_model_id: str,
+        generator_model_id: str,
+        extracted_cik: str | None,
+        extracted_fiscal_period: str | None,
+        extracted_kpi: str | None,
+        query_embedding: list[float],
+        similarity_floor: float = 0.97,
+    ) -> dict[str, Any] | None:
+        vec_literal = "[" + ",".join(f"{x:.8f}" for x in query_embedding) + "]"
+        sql = """
+            SELECT response_json, 1.0 - (query_embedding <=> %s::halfvec) AS sim
+            FROM ops_semantic_cache
+            WHERE cik_or_watermark = %s
+              AND as_of_cutoff = %s
+              AND prompt_version = %s
+              AND access_mode = %s
+              AND embedding_model_id = %s
+              AND generator_model_id = %s
+              AND extracted_cik IS NOT DISTINCT FROM %s
+              AND extracted_fiscal_period IS NOT DISTINCT FROM %s
+              AND extracted_kpi IS NOT DISTINCT FROM %s
+            ORDER BY query_embedding <=> %s::halfvec
+            LIMIT 1
+        """
+        params = (
+            vec_literal,
+            cik_or_watermark,
+            as_of_cutoff,
+            prompt_version,
+            access_mode,
+            embedding_model_id,
+            generator_model_id,
+            extracted_cik,
+            extracted_fiscal_period,
+            extracted_kpi,
+            vec_literal,
+        )
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, params)
+                row = await cur.fetchone()
+        if row is None or float(row["sim"]) < similarity_floor:
+            return None
+        payload = row["response_json"]
+        return dict(payload) if isinstance(payload, dict) else json.loads(str(payload))
+
+    async def write_semantic_cache(
+        self,
+        *,
+        cache_id: str,
+        cik_or_watermark: str,
+        as_of_cutoff: datetime,
+        prompt_version: str,
+        access_mode: str,
+        embedding_model_id: str,
+        generator_model_id: str,
+        query_text: str,
+        query_embedding: list[float],
+        extracted_cik: str | None,
+        extracted_fiscal_period: str | None,
+        extracted_kpi: str | None,
+        response_json: dict[str, Any],
+    ) -> None:
+        vec_literal = "[" + ",".join(f"{x:.8f}" for x in query_embedding) + "]"
+        sql = """
+            INSERT INTO ops_semantic_cache (
+                cache_id, cik_or_watermark, as_of_cutoff, prompt_version,
+                access_mode, embedding_model_id, generator_model_id,
+                query_text, query_embedding, extracted_cik,
+                extracted_fiscal_period, extracted_kpi, response_json
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, %s, %s, %s, %s::jsonb
+            )
+            ON CONFLICT (cache_id) DO NOTHING
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    sql,
+                    (
+                        cache_id,
+                        cik_or_watermark,
+                        as_of_cutoff,
+                        prompt_version,
+                        access_mode,
+                        embedding_model_id,
+                        generator_model_id,
+                        query_text[:500],
+                        vec_literal,
+                        extracted_cik,
+                        extracted_fiscal_period,
+                        extracted_kpi,
+                        json.dumps(response_json, default=str),
+                    ),
+                )
+
+    async def record_query_trace(self, trace: QueryTraceRecord) -> None:
+        sql = """
+            INSERT INTO ops_query_traces (
+                trace_id, query_text, as_of_cutoff, route_taken,
+                reranker_skipped, prompt_guard_degraded, cache_hit,
+                abstained, raw_claims_count, verified_claims_count,
+                latency_ms, token_count
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (trace_id) DO NOTHING
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    sql,
+                    (
+                        trace.trace_id,
+                        trace.query_text[:500],
+                        trace.as_of_cutoff,
+                        trace.route_taken,
+                        trace.reranker_skipped,
+                        trace.prompt_guard_degraded,
+                        trace.cache_hit,
+                        trace.abstained,
+                        trace.raw_claims_count,
+                        trace.verified_claims_count,
+                        trace.latency_ms,
+                        trace.token_count,
+                    ),
+                )
+
+    async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        sql = """
+            SELECT trace_id, created_at_utc, query_text, as_of_cutoff, route_taken,
+                   reranker_skipped, prompt_guard_degraded, cache_hit, abstained,
+                   raw_claims_count, verified_claims_count, latency_ms, token_count
+            FROM ops_query_traces
+            ORDER BY created_at_utc DESC
+            LIMIT %s
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, (limit,))
+                rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+
 
 @dataclass(frozen=True)
 class InMemoryChunkRecord:
@@ -294,6 +485,8 @@ class InMemoryResearchStore:
     shocks: list[dict[str, object]] = field(default_factory=list)
     chunks: list[InMemoryChunkRecord] = field(default_factory=list)
     flag_counts_by_day: dict[str, int] = field(default_factory=dict)
+    semantic_cache: list[dict[str, Any]] = field(default_factory=list)
+    traces: list[QueryTraceRecord] = field(default_factory=list)
 
     async def ping(self) -> None:
         return None
@@ -418,3 +611,80 @@ class InMemoryResearchStore:
                 scored.append((hits, rec.candidate))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [cand for _, cand in scored[:limit]]
+
+    async def lookup_semantic_cache(
+        self,
+        *,
+        cik_or_watermark: str,
+        as_of_cutoff: datetime,
+        prompt_version: str,
+        access_mode: str,
+        embedding_model_id: str,
+        generator_model_id: str,
+        extracted_cik: str | None,
+        extracted_fiscal_period: str | None,
+        extracted_kpi: str | None,
+        query_embedding: list[float],
+        similarity_floor: float = 0.97,
+    ) -> dict[str, Any] | None:
+        best_sim = -1.0
+        best_resp: dict[str, Any] | None = None
+        for entry in self.semantic_cache:
+            if (
+                entry["cik_or_watermark"] != cik_or_watermark
+                or entry["as_of_cutoff"] != as_of_cutoff
+                or entry["prompt_version"] != prompt_version
+                or entry["access_mode"] != access_mode
+                or entry["embedding_model_id"] != embedding_model_id
+                or entry["generator_model_id"] != generator_model_id
+                or entry["extracted_cik"] != extracted_cik
+                or entry["extracted_fiscal_period"] != extracted_fiscal_period
+                or entry["extracted_kpi"] != extracted_kpi
+            ):
+                continue
+            sim = _cosine_sim(query_embedding, entry["query_embedding"])
+            if sim >= similarity_floor and sim > best_sim:
+                best_sim = sim
+                best_resp = dict(entry["response_json"])
+        return best_resp
+
+    async def write_semantic_cache(
+        self,
+        *,
+        cache_id: str,
+        cik_or_watermark: str,
+        as_of_cutoff: datetime,
+        prompt_version: str,
+        access_mode: str,
+        embedding_model_id: str,
+        generator_model_id: str,
+        query_text: str,
+        query_embedding: list[float],
+        extracted_cik: str | None,
+        extracted_fiscal_period: str | None,
+        extracted_kpi: str | None,
+        response_json: dict[str, Any],
+    ) -> None:
+        self.semantic_cache.append(
+            {
+                "cache_id": cache_id,
+                "cik_or_watermark": cik_or_watermark,
+                "as_of_cutoff": as_of_cutoff,
+                "prompt_version": prompt_version,
+                "access_mode": access_mode,
+                "embedding_model_id": embedding_model_id,
+                "generator_model_id": generator_model_id,
+                "query_text": query_text,
+                "query_embedding": list(query_embedding),
+                "extracted_cik": extracted_cik,
+                "extracted_fiscal_period": extracted_fiscal_period,
+                "extracted_kpi": extracted_kpi,
+                "response_json": dict(response_json),
+            }
+        )
+
+    async def record_query_trace(self, trace: QueryTraceRecord) -> None:
+        self.traces.append(trace)
+
+    async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        return [t.model_dump(mode="json") for t in reversed(self.traces[-limit:])]

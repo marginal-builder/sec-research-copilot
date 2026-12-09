@@ -24,6 +24,55 @@ _QUANTITATIVE_SIGNAL_RE = re.compile(
 )
 
 
+def is_quantitative_kpi_query(query: str) -> bool:
+    """Return True when the query primarily asks for financial KPIs or margins."""
+    return classify_query_evidence(query) != QueryEvidenceType.QUALITATIVE_NARRATIVE
+
+
+_FISCAL_QUARTER_RE = re.compile(r"(?i)\b(Q[1-4])\s*[-/]?\s*(?:FY\s*)?(\d{2,4})\b")
+_FISCAL_YEAR_RE = re.compile(r"(?i)\bFY\s*(\d{2,4})\b")
+_DURATION_RE = re.compile(r"(?i)\b(3M|6M|9M|12M)\b")
+_KPI_CANONICAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("gross_margin", re.compile(r"(?i)\bgross\s+margin\b")),
+    ("operating_margin", re.compile(r"(?i)\boperating\s+margin\b")),
+    ("gross_profit", re.compile(r"(?i)\bgross\s+profit\b")),
+    ("operating_income", re.compile(r"(?i)\boperating\s+(?:income|profit)\b")),
+    ("net_income", re.compile(r"(?i)\bnet\s+income\b")),
+    ("free_cash_flow", re.compile(r"(?i)\bfree\s+cash\s+flow\b")),
+    ("operating_cash_flow", re.compile(r"(?i)\b(?:operating\s+cash\s+flow|cash\s+flow)\b")),
+    ("capex", re.compile(r"(?i)\b(?:capex|capital\s+expenditures?)\b")),
+    ("rnd_expense", re.compile(r"(?i)\b(?:r&d|research\s+and\s+development)\b")),
+    ("revenue", re.compile(r"(?i)\b(?:revenues?|sales)\b")),
+    ("eps", re.compile(r"(?i)\beps\b")),
+)
+
+
+def extract_fiscal_period_and_kpi(query: str) -> tuple[str | None, str | None]:
+    """Deterministically extract fiscal period (e.g. ``Q3_FY2026``) and canonical KPI."""
+    q = query.strip()
+    period: str | None = None
+    m_q = _FISCAL_QUARTER_RE.search(q)
+    if m_q:
+        yr = m_q.group(2)
+        if len(yr) == 2:
+            yr = f"20{yr}"
+        period = f"{m_q.group(1).upper()}_FY{yr}"
+    else:
+        m_fy = _FISCAL_YEAR_RE.search(q)
+        if m_fy:
+            yr = m_fy.group(1)
+            if len(yr) == 2:
+                yr = f"20{yr}"
+            period = f"FY{yr}"
+
+    m_dur = _DURATION_RE.search(q)
+    if m_dur:
+        dur = m_dur.group(1).upper()
+        period = f"{period}:{dur}" if period else dur
+
+    matched_kpis = [name for name, pat in _KPI_CANONICAL_PATTERNS if pat.search(q)]
+    kpi = "+".join(matched_kpis[:2]) if matched_kpis else None
+    return period, kpi
 def classify_query_evidence(query: str) -> QueryEvidenceType:
     """Classify query evidence requirements into quantitative, qualitative, or hybrid."""
     has_qual = bool(_QUALITATIVE_SIGNAL_RE.search(query))
@@ -72,16 +121,35 @@ def plan_query_facets(
     sub_queries: list[str] = [q]
     themes: list[str] = []
 
-    if any(t in lower for t in ("supply", "foundry", "packaging", "concentration", "capacity")):
+    if any(t in lower for t in ("supply", "foundry", "packaging", "capacity")):
         themes.append("Supply Chain & Manufacturing")
         sq = "supplier concentration manufacturing capacity purchase obligations"
         if geo_ctx:
             sq = f"{geo_ctx} {sq}"
         sub_queries.append(sq)
 
-    if any(t in lower for t in ("geopolit", "export", "china", "tariff", "sanction", "taiwan")):
+    if any(
+        t in lower
+        for t in ("earthquake", "disaster", "utility", "power", "water", "disruption")
+    ):
+        if "Supply Chain & Manufacturing" not in themes:
+            themes.append("Supply Chain & Manufacturing")
+        sub_queries.append("earthquake natural disaster power water utility disruption")
+
+    if any(
+        t in lower
+        for t in ("sole-source", "single-source", "equipment", "euv", "raw material", "concentrat")
+    ):
+        if "Supply Chain & Manufacturing" not in themes:
+            themes.append("Supply Chain & Manufacturing")
+        sub_queries.append("sole-source equipment EUV lithography raw material supplier")
+
+    if any(
+        t in lower
+        for t in ("geopolit", "export", "china", "prc", "tariff", "sanction", "taiwan")
+    ):
         themes.append("Geopolitical & Export Controls")
-        sq = "export controls tariffs sanctions geopolitical restrictions"
+        sq = "export controls tariffs sanctions geopolitical cross-strait restrictions"
         if domicile_country:
             sq = f"{domicile_country} {sq}"
         sub_queries.append(sq)
@@ -99,7 +167,7 @@ def plan_query_facets(
         if sq not in seen:
             seen.add(sq)
             unique_qs.append(sq)
-    return unique_qs[:3], themes[:3]
+    return unique_qs[:4], themes[:4]
 
 
 def decompose_query(query: str) -> list[str]:

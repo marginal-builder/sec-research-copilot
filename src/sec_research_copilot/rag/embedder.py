@@ -9,6 +9,8 @@ from typing import Literal
 
 import httpx
 
+from sec_research_copilot.transform.text_utils import estimate_tokens
+
 EMBEDDING_MODEL_ID = "gemini-embedding-001"
 EMBEDDING_DIMS = 768
 
@@ -18,8 +20,7 @@ class EmbeddingQuotaExhaustedError(RuntimeError):
 
 
 def _estimate_tokens(text: str) -> int:
-    words = text.split()
-    return max(1, math.ceil(len(words) * 1.3)) if words else 1
+    return max(1, estimate_tokens(text))
 
 
 def pack_token_batches(

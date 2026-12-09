@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from typing import Any
 
 from pydantic import BaseModel
 
-from sec_research_copilot.contracts.models import CitationAnswer
+from sec_research_copilot.contracts.models import CitationAnswer, ClaimWithCitation
+from sec_research_copilot.transform.text_utils import split_sec_sentences
 
 _SCALE_MULTIPLIERS: dict[str, float] = {
     "k": 1e3,
@@ -96,7 +99,34 @@ def _content_tokens(text: str) -> set[str]:
     }
 
 
-_ABBR_DOT_RE = re.compile(r"(?i)\b(U\.S|U\.K|Inc|Corp|Co|Ltd|No|e\.g|i\.e)\.")
+def gate_claim_novelty(
+    claim: ClaimWithCitation,
+    risk_diffs: Sequence[dict[str, Any]] | None,
+) -> ClaimWithCitation:
+    """Downgrade ``NEW``/``MODIFIED`` unless backed by a real multi-filing Risk Diff."""
+    if claim.novelty not in ("NEW", "MODIFIED"):
+        return claim
+    has_prose = any(not is_xbrl_citation_id(c.chunk_id) for c in claim.citations)
+    has_xbrl = any(is_xbrl_citation_id(c.chunk_id) for c in claim.citations)
+    has_verified_delta = bool(
+        risk_diffs
+        and any(
+            d.get("prior_accession")
+            and d.get("prior_accession") != d.get("current_accession")
+            and d.get("diff_mode") in ("INCREMENTAL_UPDATE", "FULL_RESTATEMENT")
+            and any(
+                isinstance(item, dict)
+                and item.get("change_type") in ("ADDED", "MATERIAL_MODIFICATION")
+                for item in (d.get("items_json") or [])
+            )
+            for d in risk_diffs
+        )
+    )
+    if has_verified_delta and has_prose and not has_xbrl:
+        return claim
+    has_prior = bool(risk_diffs and any(d.get("prior_accession") for d in risk_diffs))
+    fallback = "RECURRING" if has_prior else "UNSPECIFIED"
+    return claim.model_copy(update={"novelty": fallback})
 
 
 def extract_best_supporting_span(
@@ -117,19 +147,9 @@ def extract_best_supporting_span(
     if not stmt_tokens or not body:
         return body[:240], 0.0, False
 
-    # Strip standalone inline page-number artifacts (e.g. "demand; 32 •purchasing")
-    cleaned_body = re.sub(r"\s+\b\d{1,3}\s+(?=[•▪◦●])", " ", body)
-    cleaned_body = re.sub(r"(?:^|\n)\s*\d{1,3}\s*(?=\n|$)", "\n", cleaned_body)
-    # Protect common abbreviations (U.S., Inc., e.g., etc.) from sentence splitting
-    protected_body = _ABBR_DOT_RE.sub(lambda m: m.group(0)[:-1] + "\x00", cleaned_body)
-
-    raw_sentences = [
-        re.sub(r"^[•▪◦●\-\s]+", "", s).replace("\x00", ".").strip()
-        for s in re.split(r"(?<=[.!?])\s+|\n+|;\s*|\s*[•▪◦●]\s*", protected_body)
-        if len(re.sub(r"^[•▪◦●\-\s]+", "", s).replace("\x00", ".").strip()) >= 20
-    ]
+    raw_sentences = split_sec_sentences(body, min_len=20)
     if not raw_sentences:
-        raw_sentences = [cleaned_body]
+        raw_sentences = [body]
 
     best_sent = raw_sentences[0]
     best_score = 0.0
@@ -231,6 +251,7 @@ def verify_citation_answer(
     retrieved_chunks_by_id: dict[str, str],
     gold_numbers: list[float] | None = None,
     calculator_numbers: list[float] | None = None,
+    requested_fiscal_period: str | None = None,
 ) -> VerificationResult:
     """Verify every cited chunk_id exists and every numeric claim is grounded."""
     invalid_cids: list[str] = []
@@ -242,23 +263,55 @@ def verify_citation_answer(
 
     ungrounded: list[float] = []
     unentailed_xbrl: list[str] = []
+    xbrl_metrics_in_pool = {
+        cid.split("#XBRL#", 1)[1]: cid
+        for cid in retrieved_chunks_by_id
+        if is_xbrl_citation_id(cid)
+    }
+
     for claim in answer.claims:
         has_prose_cit = False
         xbrl_entailed = False
+        cited_xbrl_metrics: set[str] = set()
         for cit in claim.citations:
             if cit.chunk_id not in retrieved_chunks_by_id:
                 invalid_cids.append(cit.chunk_id)
                 continue
             if is_xbrl_citation_id(cit.chunk_id):
+                metric = cit.chunk_id.split("#XBRL#", 1)[1]
+                cited_xbrl_metrics.add(metric)
                 if claim_entailed_by_xbrl(
                     claim.statement, retrieved_chunks_by_id[cit.chunk_id]
                 ):
                     xbrl_entailed = True
+                if (
+                    requested_fiscal_period
+                    and ":3M" in requested_fiscal_period
+                    and cit.period_label
+                    and cit.period_label != "3M"
+                ):
+                    unentailed_xbrl.append(claim.statement)
             else:
                 has_prose_cit = True
 
         if claim.citations and not has_prose_cit and not xbrl_entailed:
             unentailed_xbrl.append(claim.statement)
+
+        # If a claim cites XBRL and names multiple XBRL metrics with numbers, require all of them.
+        if cited_xbrl_metrics and not has_prose_cit:
+            lower_stmt = claim.statement.lower()
+            if (
+                ("gross profit" in lower_stmt or "gross margin" in lower_stmt)
+                and "gross_profit" in xbrl_metrics_in_pool
+                and "gross_profit" not in cited_xbrl_metrics
+            ):
+                unentailed_xbrl.append(claim.statement)
+            if (
+                "revenue" in lower_stmt
+                and "revenue" in xbrl_metrics_in_pool
+                and "revenue" not in cited_xbrl_metrics
+            ):
+                unentailed_xbrl.append(claim.statement)
 
         for num in extract_numbers(claim.statement, apply_table_scale=False):
             if not any(

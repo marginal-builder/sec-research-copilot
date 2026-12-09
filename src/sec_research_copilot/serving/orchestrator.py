@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -11,13 +13,13 @@ import httpx
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.contracts.models import (
     CitationAnswer,
+    RiskDiffItem,
     RiskDiffMode,
     RiskDiffReport,
     UniverseIssuer,
     load_universe,
     normalize_as_of_cutoff,
 )
-from sec_research_copilot.rag.cache import InMemorySemanticCache
 from sec_research_copilot.rag.embedder import (
     EmbeddingQuotaExhaustedError,
     GeminiEmbedder,
@@ -28,11 +30,10 @@ from sec_research_copilot.rag.retrieval import (
     RetrievalCandidate,
     fts_only_search_store,
     hybrid_search_store,
+    is_quantitative_kpi_query,
 )
 from sec_research_copilot.rag.synthesizer import (
     MultiProviderSynthesizer,
-    QueryTraceRecord,
-    is_quantitative_kpi_query,
     run_grounded_pipeline,
 )
 
@@ -42,6 +43,27 @@ if TYPE_CHECKING:
 
 class UnknownTickerError(ValueError):
     """Raised when a ticker or CIK is outside the governed universe."""
+
+
+class InvalidQueryError(ValueError):
+    """Raised when query text is degenerate or ``as_of_date`` is in the future."""
+
+
+def validate_query_inputs(query: str, as_of_date: str | None) -> datetime | None:
+    """Fast-fail validation for degenerate queries and future ``as_of_date`` cutoffs."""
+    alnum_count = len(re.findall(r"[A-Za-z0-9]", query or ""))
+    if alnum_count < 3:
+        raise InvalidQueryError(
+            "Query must contain at least 3 alphanumeric characters."
+        )
+    cutoff = normalize_as_of_cutoff(as_of_date)
+    if cutoff is not None:
+        today_end = datetime.now(tz=UTC).replace(hour=23, minute=59, second=59, microsecond=999999)
+        if cutoff > today_end:
+            raise InvalidQueryError(
+                f"Future as_of_date '{cutoff.date().isoformat()}' is not allowed."
+            )
+    return cutoff
 
 
 class CopilotOrchestrator:
@@ -69,8 +91,6 @@ class CopilotOrchestrator:
         self._reranker = CloudflareReranker(
             self._settings.cloudflare_account_id, self._settings.cloudflare_api_token
         )
-        self._cache = InMemorySemanticCache()
-        self._traces: list[QueryTraceRecord] = []
 
     def resolve_issuer(self, ticker_or_cik: str) -> UniverseIssuer:
         """Resolve a ticker or 10-digit CIK against the governed universe."""
@@ -94,10 +114,11 @@ class CopilotOrchestrator:
         ticker: str | None = None,
         as_of_date: str | None = None,
         store: ResearchStore | None = None,
+        on_stage: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> CitationAnswer:
         """Execute the full PIT grounded query lifecycle across REST, MCP, and A2A."""
+        cutoff = validate_query_inputs(query, as_of_date)
         active_store = store or self._store
-        cutoff: datetime | None = normalize_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
         issuer: UniverseIssuer | None = None
         if ticker:
@@ -112,6 +133,9 @@ class CopilotOrchestrator:
         risk_diffs: list[dict[str, Any]] = []
         extra_errors: dict[str, str] = {}
         prefer_section = "MDA" if is_quantitative_kpi_query(query) else None
+
+        if on_stage is not None:
+            await on_stage("retrieval", {"ticker": issuer.ticker if issuer else ticker})
 
         if active_store is not None:
             if issuer is not None:
@@ -175,7 +199,7 @@ class CopilotOrchestrator:
                 candidates = ret.chunks
                 reranker_skipped = True
 
-        answer, trace = await run_grounded_pipeline(
+        answer, _trace = await run_grounded_pipeline(
             query=query,
             ticker=issuer.ticker if issuer else ticker,
             cik=issuer.cik if issuer else None,
@@ -186,12 +210,12 @@ class CopilotOrchestrator:
             risk_diffs=risk_diffs,
             guard=self._guard,
             synthesizer=self._synthesizer,
-            cache=self._cache,
+            store=active_store,
             query_embedding=query_embedding,
             reranker_skipped=reranker_skipped,
             extra_errors=extra_errors,
+            on_stage=on_stage,
         )
-        self._traces.append(trace)
         return answer
 
     async def get_shocks(
@@ -263,15 +287,40 @@ class CopilotOrchestrator:
         self,
         ticker: str,
         as_of_date: str | None = None,
+        store: ResearchStore | None = None,
     ) -> RiskDiffReport:
-        """Return a Risk Diff report stub for an issuer."""
-        issuer = self.resolve_issuer(ticker)
+        """Return PIT-filtered Risk Diff from ``gold_risk_diffs`` via ``ResearchStore``."""
+        active_store = store or self._store
+        cutoff = normalize_as_of_cutoff(as_of_date)
+        effective_cutoff = cutoff or datetime.now(tz=UTC)
+        issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
+        if active_store is not None:
+            rows = await active_store.get_risk_diffs(issuer.cik, effective_cutoff, limit=1)
+            if rows:
+                row = rows[0]
+                raw_items = row.get("items_json") or []
+                items = [
+                    RiskDiffItem.model_validate(item)
+                    for item in raw_items
+                    if isinstance(item, dict)
+                ]
+                return RiskDiffReport(
+                    cik=issuer.cik,
+                    ticker=issuer.ticker,
+                    current_accession=str(row.get("current_accession", "0000000000-00-000000")),
+                    prior_accession=(
+                        str(row["prior_accession"]) if row.get("prior_accession") else None
+                    ),
+                    diff_mode=RiskDiffMode(
+                        str(row.get("diff_mode", RiskDiffMode.NO_MATERIAL_CHANGE_STUB.value))
+                    ),
+                    items=items,
+                )
         mode = (
             RiskDiffMode.NOT_APPLICABLE_FPI
             if "20-F" in issuer.forms
             else RiskDiffMode.NO_MATERIAL_CHANGE_STUB
         )
-        _ = normalize_as_of_cutoff(as_of_date)
         return RiskDiffReport(
             cik=issuer.cik,
             ticker=issuer.ticker,

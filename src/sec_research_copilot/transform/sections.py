@@ -9,6 +9,8 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from sec_research_copilot.transform.text_utils import strip_layout_table_pipes
+
 FALLBACK_PARSER_VERSION = "fallback_html:v2"
 
 
@@ -252,17 +254,17 @@ class FallbackHtmlFilingParser:
 
 
 def _clean_edgartools_markdown(md_text: str) -> str:
-    """Normalize edgartools Markdown escapes and excessive blank lines."""
+    """Normalize edgartools Markdown escapes, layout-table pipes, and blank lines."""
     cleaned = md_text.replace("\\-", "-").replace("\\.", ".")
     cleaned = re.sub(r"[\u00a0\u2000-\u200b\ufeff]", " ", cleaned)
-    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return strip_layout_table_pipes(cleaned)
 
 
 def _match_edgartools_section(
     sections_map: dict[str, object],
     canonical_code: str,
 ) -> ExtractedSection | None:
-    """Map an edgartools ``Document.sections`` entry to ``RISK_FACTORS`` or ``MDA``."""
+    """Map an edgartools ``Document.sections`` entry to canonical section codes."""
     if canonical_code == "BUSINESS":
         preferred_keys: tuple[str, ...] = (
             "business",

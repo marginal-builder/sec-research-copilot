@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -27,7 +28,11 @@ from sec_research_copilot.contracts.config import (
 from sec_research_copilot.contracts.models import CitationAnswer, RiskDiffReport
 from sec_research_copilot.ingest.tiingo import fetch_tiingo_eod
 from sec_research_copilot.serving.mcp_server import create_mcp_server
-from sec_research_copilot.serving.orchestrator import CopilotOrchestrator, UnknownTickerError
+from sec_research_copilot.serving.orchestrator import (
+    CopilotOrchestrator,
+    InvalidQueryError,
+    UnknownTickerError,
+)
 from sec_research_copilot.serving.ui import render_index_html
 from sec_research_copilot.storage import PostgresResearchStore, ResearchStore, create_neon_pool
 
@@ -155,6 +160,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ticker=payload.ticker,
                 as_of_date=payload.as_of_date,
             )
+        except InvalidQueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except UnknownTickerError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -169,12 +176,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def event_stream() -> AsyncIterator[str]:
             yield ": ping\n\n"
+            queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+            async def on_stage(stage: str, meta: dict[str, Any]) -> None:
+                await queue.put((stage, meta))
+
+            async def _run() -> CitationAnswer:
+                try:
+                    return await orchestrator.answer_query(
+                        query=payload.query,
+                        ticker=payload.ticker,
+                        as_of_date=payload.as_of_date,
+                        on_stage=on_stage,
+                    )
+                finally:
+                    await queue.put(None)
+
+            task = asyncio.create_task(_run())
             try:
-                result = await orchestrator.answer_query(
-                    query=payload.query,
-                    ticker=payload.ticker,
-                    as_of_date=payload.as_of_date,
-                )
+                while True:
+                    if await request.is_disconnected():
+                        task.cancel()
+                        return
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    stage, meta = item
+                    yield f"event: stage\ndata: {json.dumps({'stage': stage, **meta})}\n\n"
+
+                result = await task
                 if (
                     result.abstained
                     and result.abstention_reason
@@ -183,7 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     yield f"event: verification_failed\ndata: {result.model_dump_json()}\n\n"
                 else:
                     yield f"event: answer\ndata: {result.model_dump_json()}\n\n"
-            except UnknownTickerError as exc:
+            except (InvalidQueryError, UnknownTickerError) as exc:
                 err_json = json.dumps({"detail": str(exc)})
                 yield f"event: error\ndata: {err_json}\n\n"
             except Exception as exc:

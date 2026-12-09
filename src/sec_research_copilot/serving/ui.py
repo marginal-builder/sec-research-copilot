@@ -40,8 +40,18 @@ def render_index_html() -> str:
       font-size: 0.72rem; font-weight: 700; margin-right: 0.35rem;
     }
     .badge-high { background: #fee2e2; color: #991b1b; }
+    .badge-med { background: #e0f2fe; color: #075985; }
+    .badge-low { background: #f3f4f6; color: #374151; }
     .badge-new { background: #dcfce7; color: #166534; }
     .badge-mod { background: #fef3c7; color: #92400e; }
+    .audit-strip {
+      display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center;
+      font-size: 0.78rem; color: #374151; margin-bottom: 0.85rem;
+    }
+    .audit-chip {
+      background: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 999px;
+      padding: 0.15rem 0.55rem; font-family: ui-monospace, SFMono-Regular, monospace;
+    }
     .theme-group { margin-bottom: 0.9rem; }
     .theme-title { font-size: 0.98rem; font-weight: 700; margin: 0 0 0.35rem 0; color: #1f2937; }
     .claim-list { margin: 0; padding-left: 1.25rem; }
@@ -79,7 +89,14 @@ def render_index_html() -> str:
       </div>
       <div class="row">
         <input id="ticker-input" type="text" placeholder="Ticker (e.g. NVDA, TSM)" size="16" />
-        <input id="as-of-input" type="date" aria-label="As-Of Cutoff Date" />
+        <input
+          id="as-of-input"
+          type="text"
+          pattern="\\d{4}-\\d{2}-\\d{2}"
+          placeholder="YYYY-MM-DD (As-Of Cutoff)"
+          aria-label="As-Of Cutoff Date (YYYY-MM-DD)"
+          size="22"
+        />
         <input
           id="tiingo-token"
           type="password"
@@ -191,7 +208,10 @@ def render_index_html() -> str:
               const raw = line.slice(6).trim();
               if (!raw || raw === "{}") continue;
               const parsed = JSON.parse(raw);
-              if (currentEvent === "error") {
+              if (currentEvent === "stage") {
+                const st = parsed.stage || "working";
+                answerBox.innerHTML = "<div class='pill'>Stage: " + escapeHtml(st) + "...</div>";
+              } else if (currentEvent === "error") {
                 receivedTerminalFrame = true;
                 answerBox.textContent = "Error: " + (parsed.detail || "Stream error");
                 citList.innerHTML = "";
@@ -211,7 +231,20 @@ def render_index_html() -> str:
                       .map(([k, v]) => k + ":" + v).join(", ") + ")"
                   : "";
 
-                let html = "<div class='pill'>Synthesizer: " + escapeHtml(route + errs) + "</div>";
+                const cutoffIso = parsed.as_of_cutoff
+                  ? String(parsed.as_of_cutoff).slice(0, 10)
+                  : "Latest";
+                const verStatus = parsed.verifier_passed ? "PASS" : "FAIL";
+                const cacheStatus = parsed.cache_hit ? "HIT" : "MISS";
+                const traceId = parsed.trace_id || "none";
+                let html = "<div class='audit-strip'>" +
+                  "<span class='pill' style='margin-bottom:0'>Synthesizer: " +
+                  escapeHtml(route + errs) + "</span>" +
+                  "<span class='audit-chip'>PIT: " + escapeHtml(cutoffIso) + "</span>" +
+                  "<span class='audit-chip'>Verifier: " + escapeHtml(verStatus) + "</span>" +
+                  "<span class='audit-chip'>Cache: " + escapeHtml(cacheStatus) + "</span>" +
+                  "<span class='audit-chip'>Trace: " + escapeHtml(traceId) + "</span>" +
+                  "</div>";
                 const claims = parsed.claims || [];
                 if (claims.length > 0 && !parsed.abstained) {
                   const byTheme = new Map();
@@ -227,6 +260,10 @@ def render_index_html() -> str:
                       let badges = "";
                       if (cl.materiality === "HIGH") {
                         badges += "<span class='badge badge-high'>HIGH</span>";
+                      } else if (cl.materiality === "MEDIUM") {
+                        badges += "<span class='badge badge-med'>MEDIUM</span>";
+                      } else if (cl.materiality === "LOW") {
+                        badges += "<span class='badge badge-low'>LOW</span>";
                       }
                       if (cl.novelty === "NEW") {
                         badges += "<span class='badge badge-new'>NEW</span>";
@@ -268,13 +305,20 @@ def render_index_html() -> str:
                   const periodTxt = c.period_label
                     ? (" &middot; " + escapeHtml(c.period_label) + periodEnd)
                     : "";
+                  const fullChunkHtml = c.full_text
+                    ? "<details style='margin-top:0.35rem'>" +
+                      "<summary class='muted' style='cursor:pointer'>Show full chunk</summary>" +
+                      "<pre style='white-space:pre-wrap;font-size:0.8rem;" +
+                      "background:#f9fafb;padding:0.5rem;border-radius:6px'>" +
+                      escapeHtml(c.full_text) + "</pre></details>"
+                    : "";
                   drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
                     "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
                     " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
                     escapeHtml(secText) + periodTxt +
                     " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
                     escapeHtml(c.chunk_id) + "</span></div>" +
-                    "<div>" + escapeHtml(c.quote_span) + "</div></div>";
+                    "<div>" + escapeHtml(c.quote_span) + "</div>" + fullChunkHtml + "</div>";
                 });
                 citList.innerHTML = drawerHtml;
                 flagBtn.disabled = false;

@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-import math
 import re
 from datetime import date, datetime
 
 from pydantic import BaseModel
+
+from sec_research_copilot.transform.text_utils import (
+    estimate_tokens,
+    strip_layout_table_pipes,
+)
+from sec_research_copilot.transform.text_utils import (
+    truncate_at_word_boundary as truncate_at_word_boundary,
+)
 
 CHUNKING_VERSION = "v2"
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
@@ -27,25 +34,6 @@ class FilingChunk(BaseModel):
     token_count: int
     chunking_version: str = CHUNKING_VERSION
     parser_version: str = "fallback_html:v2"
-
-
-def estimate_tokens(text: str) -> int:
-    """Deterministic zero-RAM token count estimate (~1.3 tokens per whitespace word)."""
-    words = text.split()
-    if not words:
-        return 0
-    return max(1, math.ceil(len(words) * 1.3))
-
-
-def truncate_at_word_boundary(text: str, max_chars: int = 240) -> str:
-    """Truncate text cleanly at a word boundary and append ``...`` if shortened."""
-    cleaned = " ".join(text.split())
-    if len(cleaned) <= max_chars:
-        return cleaned
-    clipped = cleaned[:max_chars].rsplit(" ", 1)[0].rstrip(",;:-")
-    if not clipped:
-        clipped = cleaned[:max_chars]
-    return f"{clipped}..."
 
 
 def _is_table_block(block: str) -> bool:
@@ -202,7 +190,9 @@ def chunk_section_markdown(
                     )
                 )
         else:
-            prose_buffer.append(block)
+            cleaned_block = strip_layout_table_pipes(block)
+            if cleaned_block:
+                prose_buffer.append(cleaned_block)
 
     flush_prose()
 
