@@ -367,10 +367,13 @@ def hydrate_and_render_claims(
             else:
                 high_count += 1
 
-        # Only emit NEW/MODIFIED badges on prose claims backed by gold_risk_diffs.
+        # Only emit NEW/MODIFIED badges on pure prose claims backed by gold_risk_diffs.
         has_prose_cit = any(not is_xbrl_citation_id(r.chunk_id) for r in refs)
+        has_xbrl_cit = any(is_xbrl_citation_id(r.chunk_id) for r in refs)
         novelty = s_claim.novelty
-        if novelty in ("NEW", "MODIFIED") and (not has_risk_diff_changes or not has_prose_cit):
+        if novelty in ("NEW", "MODIFIED") and (
+            not has_risk_diff_changes or not has_prose_cit or has_xbrl_cit
+        ):
             novelty = "UNSPECIFIED"
 
         candidate_claim = ClaimWithCitation(
