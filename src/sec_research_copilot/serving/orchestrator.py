@@ -24,7 +24,10 @@ from sec_research_copilot.rag.embedder import (
     EmbeddingQuotaExhaustedError,
     GeminiEmbedder,
 )
-from sec_research_copilot.rag.guardrails import GroqPromptGuard
+from sec_research_copilot.rag.guardrails import (
+    GroqPromptGuard,
+    deterministic_injection_check,
+)
 from sec_research_copilot.rag.retrieval import (
     CloudflareReranker,
     RetrievalCandidate,
@@ -35,6 +38,10 @@ from sec_research_copilot.rag.retrieval import (
 from sec_research_copilot.rag.synthesizer import (
     MultiProviderSynthesizer,
     run_grounded_pipeline,
+)
+from sec_research_copilot.serving.graph_service import (
+    build_shock_exposure_trace,
+    traverse_supply_chain,
 )
 
 if TYPE_CHECKING:
@@ -118,6 +125,17 @@ class CopilotOrchestrator:
     ) -> CitationAnswer:
         """Execute the full PIT grounded query lifecycle across REST, MCP, and A2A."""
         cutoff = validate_query_inputs(query, as_of_date)
+        layer1 = deterministic_injection_check(query)
+        if not layer1.allowed:
+            return CitationAnswer(
+                answer="Insufficient grounded evidence in filed documents.",
+                claims=[],
+                abstained=True,
+                abstention_reason=layer1.reason,
+                as_of_cutoff=cutoff,
+                route_taken="blocked_guardrail",
+                verifier_passed=False,
+            )
         active_store = store or self._store
         effective_cutoff = cutoff or datetime.now(tz=UTC)
         issuer: UniverseIssuer | None = None
@@ -329,3 +347,40 @@ class CopilotOrchestrator:
             diff_mode=mode,
             items=[],
         )
+
+    async def trace_supply_chain_exposure(
+        self,
+        ticker: str,
+        as_of_date: str | None = None,
+        *,
+        max_hops: int = 2,
+        store: ResearchStore | None = None,
+    ) -> dict[str, object]:
+        """Return PIT-filtered 1-2 hop supply-chain subgraph and shock exposure."""
+        if max_hops < 1 or max_hops > 2:
+            raise InvalidQueryError("max_hops must be 1 or 2.")
+        cutoff = validate_query_inputs(f"supply chain {ticker}", as_of_date)
+        active_store = store or self._store
+        effective_cutoff = cutoff or datetime.now(tz=UTC)
+        issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
+        edges = (
+            await active_store.get_supply_chain_subgraph(
+                root_cik=issuer.cik,
+                as_of_cutoff=effective_cutoff,
+                max_hops=max_hops,
+            )
+            if active_store is not None
+            else []
+        )
+        trav = traverse_supply_chain(edges, issuer.cik, effective_cutoff, max_hops=max_hops)
+        trace = build_shock_exposure_trace(
+            edges, issuer.cik, issuer.ticker, effective_cutoff, max_hops=max_hops
+        )
+        return {
+            "cik": issuer.cik,
+            "ticker": issuer.ticker,
+            "as_of_cutoff": effective_cutoff.isoformat(),
+            "max_hops": max_hops,
+            "traversal": trav.model_dump(mode="json"),
+            "shock_exposure": trace.model_dump(mode="json"),
+        }

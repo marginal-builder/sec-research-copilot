@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from sec_research_copilot.transform.graph_extractor import RelationType, SupplyChainEdge
+from sec_research_copilot.transform.graph_extractor import (
+    EdgeKey,
+    RelationType,
+    SupplyChainEdge,
+)
 
 _DIRECTIONAL_RELATIONS: frozenset[RelationType] = frozenset({
     "SUPPLIES_TO",
@@ -16,6 +21,24 @@ _DIRECTIONAL_RELATIONS: frozenset[RelationType] = frozenset({
     "EQUIPMENT_SUPPLIER_TO",
     "PACKAGING_PARTNER_OF",
 })
+
+_TICKER_REGION: dict[str, str] = {
+    "TSM": "Taiwan",
+    "ASML": "Europe",
+}
+
+
+def _cross_market_alignment_window(source_ticker: str, target_ticker: str) -> str:
+    """Return explicit D+0 / D+1 / D+2 cross-market shock propagation alignment window."""
+    src_reg = _TICKER_REGION.get(source_ticker.upper(), "US")
+    tgt_reg = _TICKER_REGION.get(target_ticker.upper(), "US")
+    if src_reg == tgt_reg:
+        return "D+0 (Same-Session)"
+    if "US" in (src_reg, tgt_reg) and "Taiwan" in (src_reg, tgt_reg):
+        return "D+1 (US <-> Taiwan TZ)"
+    if "US" in (src_reg, tgt_reg) and "Europe" in (src_reg, tgt_reg):
+        return "D+1 (US <-> Europe TZ)"
+    return "D+2 (Cross-Market)"
 
 
 class SingleSourceExposure(BaseModel):
@@ -67,6 +90,8 @@ class ShockImpactedNode(BaseModel):
     cik: str
     ticker: str
     hop_distance: int
+    impact_role: Literal["DOWNSTREAM", "COMPETES_WITH"] = "DOWNSTREAM"
+    market_alignment_window: str = "D+0 (Same-Session)"
     path_tickers: list[str]
     supporting_edges: list[SupplyChainEdge]
 
@@ -86,25 +111,70 @@ class ShockExposureTrace(BaseModel):
 def filter_edges_pit(
     edges: Sequence[SupplyChainEdge],
     as_of_cutoff: datetime | None = None,
-) -> tuple[list[SupplyChainEdge], dict[tuple[str, str, RelationType], set[str]]]:
-    """Filter edges by ``filed_at_utc <= cutoff`` and track two-sided corroboration."""
+) -> tuple[list[SupplyChainEdge], dict[EdgeKey, set[str]]]:
+    """Filter edges by ``filed_at_utc <= cutoff``, preserving all disclosing provenance."""
     cutoff = as_of_cutoff or datetime.now(tz=UTC)
     pit_edges = [e for e in edges if e.filed_at_utc <= cutoff]
 
-    corroborators: dict[tuple[str, str, RelationType], set[str]] = defaultdict(set)
-    latest_by_key: dict[tuple[str, str, RelationType], SupplyChainEdge] = {}
-
+    corroborators: dict[EdgeKey, set[str]] = defaultdict(set)
+    disclosures: dict[EdgeKey, set[tuple[str, str]]] = defaultdict(set)
     for edge in pit_edges:
-        key = (edge.source_cik, edge.target_cik, edge.relation_type)
+        key = EdgeKey(
+            source_cik=edge.source_cik,
+            target_cik=edge.target_cik,
+            relation_type=edge.relation_type,
+        )
         corroborators[key].add(edge.disclosing_cik)
-        prev = latest_by_key.get(key)
-        if prev is None or (edge.filed_at_utc, edge.source_accession) > (
-            prev.filed_at_utc,
-            prev.source_accession,
-        ):
-            latest_by_key[key] = edge
+        disclosures[key].add((edge.disclosing_cik, edge.source_accession))
 
-    return list(latest_by_key.values()), dict(corroborators)
+    annotated = [
+        edge.model_copy(
+            update={
+                "corroborated": len(
+                    corroborators[
+                        EdgeKey(
+                            source_cik=edge.source_cik,
+                            target_cik=edge.target_cik,
+                            relation_type=edge.relation_type,
+                        )
+                    ]
+                )
+                >= 2,
+                "disclosure_count": len(
+                    disclosures[
+                        EdgeKey(
+                            source_cik=edge.source_cik,
+                            target_cik=edge.target_cik,
+                            relation_type=edge.relation_type,
+                        )
+                    ]
+                ),
+            }
+        )
+        for edge in pit_edges
+    ]
+    return annotated, dict(corroborators)
+
+
+def _partition_active_edges(
+    edges: Sequence[SupplyChainEdge],
+    root_cik: str,
+    cutoff: datetime,
+) -> tuple[
+    list[SupplyChainEdge],
+    list[SupplyChainEdge],
+    list[SupplyChainEdge],
+    Mapping[EdgeKey, set[str]],
+]:
+    active_edges, corroborators = filter_edges_pit(edges, cutoff)
+    dir_edges = [e for e in active_edges if e.relation_type in _DIRECTIONAL_RELATIONS]
+    comp_edges = [
+        e
+        for e in active_edges
+        if e.relation_type == "COMPETES_WITH"
+        and root_cik in (e.source_cik, e.target_cik)
+    ]
+    return active_edges, dir_edges, comp_edges, corroborators
 
 
 def _compute_betweenness_centrality(
@@ -151,21 +221,14 @@ def _compute_betweenness_centrality(
     return round(cb[target_node] * norm, 6)
 
 
-def compute_concentration_metrics(
-    edges: Sequence[SupplyChainEdge],
+def _compute_metrics_from_partition(
+    *,
     root_cik: str,
-    as_of_cutoff: datetime | None = None,
+    active_edges: Sequence[SupplyChainEdge],
+    dir_edges: Sequence[SupplyChainEdge],
+    comp_edges: Sequence[SupplyChainEdge],
+    corroborators: Mapping[EdgeKey, set[str]],
 ) -> ConcentrationMetrics:
-    """Compute bottleneck, shared-supplier, corroboration, and centrality metrics."""
-    active_edges, corroborators = filter_edges_pit(edges, as_of_cutoff)
-    dir_edges = [e for e in active_edges if e.relation_type in _DIRECTIONAL_RELATIONS]
-    comp_edges = [
-        e
-        for e in active_edges
-        if e.relation_type == "COMPETES_WITH"
-        and root_cik in (e.source_cik, e.target_cik)
-    ]
-
     incoming = [e for e in dir_edges if e.target_cik == root_cik]
     outgoing = [e for e in dir_edges if e.source_cik == root_cik]
 
@@ -200,12 +263,19 @@ def compute_concentration_metrics(
                     )
                 )
 
-    two_sided = [
-        e.edge_id
-        for e in active_edges
-        if root_cik in (e.source_cik, e.target_cik)
-        and len(corroborators.get((e.source_cik, e.target_cik, e.relation_type), set())) >= 2
-    ]
+    seen_corr_keys: set[EdgeKey] = set()
+    two_sided: list[str] = []
+    for e in active_edges:
+        if root_cik not in (e.source_cik, e.target_cik):
+            continue
+        k = EdgeKey(
+            source_cik=e.source_cik,
+            target_cik=e.target_cik,
+            relation_type=e.relation_type,
+        )
+        if k not in seen_corr_keys and len(corroborators.get(k, set())) >= 2:
+            seen_corr_keys.add(k)
+            two_sided.append(e.edge_id)
 
     nodes: set[str] = {root_cik}
     adj: dict[str, set[str]] = defaultdict(set)
@@ -218,11 +288,35 @@ def compute_concentration_metrics(
         root_cik=root_cik,
         in_degree=len({e.source_cik for e in incoming}),
         out_degree=len({e.target_cik for e in outgoing}),
-        competitor_count=len(comp_edges),
+        competitor_count=len(
+            {
+                e.target_cik if e.source_cik == root_cik else e.source_cik
+                for e in comp_edges
+            }
+        ),
         betweenness_centrality=_compute_betweenness_centrality(nodes, adj, root_cik),
         single_source_exposures=single_sources,
         shared_suppliers=shared_peers,
         two_sided_corroborated_edge_ids=sorted(two_sided),
+    )
+
+
+def compute_concentration_metrics(
+    edges: Sequence[SupplyChainEdge],
+    root_cik: str,
+    as_of_cutoff: datetime | None = None,
+) -> ConcentrationMetrics:
+    """Compute bottleneck, shared-supplier, corroboration, and centrality metrics."""
+    cutoff = as_of_cutoff or datetime.now(tz=UTC)
+    active_edges, dir_edges, comp_edges, corroborators = _partition_active_edges(
+        edges, root_cik, cutoff
+    )
+    return _compute_metrics_from_partition(
+        root_cik=root_cik,
+        active_edges=active_edges,
+        dir_edges=dir_edges,
+        comp_edges=comp_edges,
+        corroborators=corroborators,
     )
 
 
@@ -235,20 +329,14 @@ def traverse_supply_chain(
 ) -> SupplyChainTraversalResult:
     """Run PIT-filtered 1-2 hop upstream/downstream/competitor traversal."""
     cutoff = as_of_cutoff or datetime.now(tz=UTC)
-    active_edges, _ = filter_edges_pit(edges, cutoff)
-    dir_edges = [e for e in active_edges if e.relation_type in _DIRECTIONAL_RELATIONS]
-    comp_edges = [
-        e
-        for e in active_edges
-        if e.relation_type == "COMPETES_WITH"
-        and root_cik in (e.source_cik, e.target_cik)
-    ]
+    active_edges, dir_edges, comp_edges, corroborators = _partition_active_edges(
+        edges, root_cik, cutoff
+    )
 
     upstream_edges: list[SupplyChainEdge] = []
     downstream_edges: list[SupplyChainEdge] = []
     hop_paths: list[list[str]] = []
 
-    # Upstream BFS (target -> source)
     up_visited: set[str] = {root_cik}
     up_frontier: deque[tuple[str, int, list[str]]] = deque([(root_cik, 0, [])])
     while up_frontier:
@@ -264,7 +352,6 @@ def traverse_supply_chain(
                     up_visited.add(e.source_cik)
                     up_frontier.append((e.source_cik, hop + 1, new_path))
 
-    # Downstream BFS (source -> target)
     down_visited: set[str] = {root_cik}
     down_frontier: deque[tuple[str, int, list[str]]] = deque([(root_cik, 0, [])])
     while down_frontier:
@@ -280,7 +367,13 @@ def traverse_supply_chain(
                     down_visited.add(e.target_cik)
                     down_frontier.append((e.target_cik, hop + 1, new_path))
 
-    metrics = compute_concentration_metrics(edges, root_cik, cutoff)
+    metrics = _compute_metrics_from_partition(
+        root_cik=root_cik,
+        active_edges=active_edges,
+        dir_edges=dir_edges,
+        comp_edges=comp_edges,
+        corroborators=corroborators,
+    )
     return SupplyChainTraversalResult(
         root_cik=root_cik,
         as_of_cutoff=cutoff,
@@ -302,10 +395,11 @@ def build_shock_exposure_trace(
     shock_return_pct: float | None = None,
     max_hops: int = 2,
 ) -> ShockExposureTrace:
-    """Trace downstream supply-chain exposure from a shocked upstream issuer."""
+    """Trace downstream supply-chain and ``COMPETES_WITH`` peer exposure from a shocked issuer."""
     cutoff = as_of_cutoff or datetime.now(tz=UTC)
-    active_edges, _ = filter_edges_pit(edges, cutoff)
-    dir_edges = [e for e in active_edges if e.relation_type in _DIRECTIONAL_RELATIONS]
+    active_edges, dir_edges, comp_edges, corroborators = _partition_active_edges(
+        edges, shocked_cik, cutoff
+    )
 
     impacted: list[ShockImpactedNode] = []
     visited: set[str] = {shocked_cik}
@@ -327,13 +421,43 @@ def build_shock_exposure_trace(
                         cik=e.target_cik,
                         ticker=e.target_ticker,
                         hop_distance=hop + 1,
+                        impact_role="DOWNSTREAM",
+                        market_alignment_window=_cross_market_alignment_window(
+                            shocked_ticker, e.target_ticker
+                        ),
                         path_tickers=next_tickers,
                         supporting_edges=next_edges,
                     )
                 )
                 queue.append((e.target_cik, hop + 1, next_tickers, next_edges))
 
-    metrics = compute_concentration_metrics(edges, shocked_cik, cutoff)
+    # Include COMPETES_WITH peers (e.g. shared-supplier / competitive read-through)
+    for e in comp_edges:
+        peer_cik = e.target_cik if e.source_cik == shocked_cik else e.source_cik
+        peer_ticker = e.target_ticker if e.source_cik == shocked_cik else e.source_ticker
+        if peer_cik not in visited:
+            visited.add(peer_cik)
+            impacted.append(
+                ShockImpactedNode(
+                    cik=peer_cik,
+                    ticker=peer_ticker,
+                    hop_distance=1,
+                    impact_role="COMPETES_WITH",
+                    market_alignment_window=_cross_market_alignment_window(
+                        shocked_ticker, peer_ticker
+                    ),
+                    path_tickers=[shocked_ticker, peer_ticker],
+                    supporting_edges=[e],
+                )
+            )
+
+    metrics = _compute_metrics_from_partition(
+        root_cik=shocked_cik,
+        active_edges=active_edges,
+        dir_edges=dir_edges,
+        comp_edges=comp_edges,
+        corroborators=corroborators,
+    )
     return ShockExposureTrace(
         shocked_cik=shocked_cik,
         shocked_ticker=shocked_ticker,

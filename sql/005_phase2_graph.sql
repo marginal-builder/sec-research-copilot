@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS gold_supply_chain_edges (
     CONSTRAINT chk_gold_supply_chain_competes_order
         CHECK (relation_type <> 'COMPETES_WITH' OR source_cik < target_cik),
     CONSTRAINT uq_gold_supply_chain_edge_merge
-        UNIQUE (source_cik, target_cik, relation_type, source_accession)
+        UNIQUE (source_cik, target_cik, relation_type, source_accession, extractor_version)
 );
 
 CREATE INDEX IF NOT EXISTS idx_gold_supply_chain_edges_source_pit

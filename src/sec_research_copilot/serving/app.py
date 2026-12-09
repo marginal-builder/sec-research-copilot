@@ -83,6 +83,38 @@ def _extract_a2a_text(params: dict[str, Any]) -> str:
     return " ".join(texts).strip()
 
 
+def _extract_a2a_routing(
+    params: dict[str, Any],
+    text: str,
+    known_tickers: set[str],
+) -> tuple[str | None, str | None, str, int]:
+    """Extract structured ``(ticker, as_of_date, skill, max_hops)`` from A2A params/text."""
+    meta = dict(params.get("metadata") or {})
+    for part in params.get("message", {}).get("parts", []):
+        if isinstance(part, dict) and isinstance(part.get("data"), dict):
+            meta.update(part["data"])
+
+    ticker = str(meta["ticker"]).upper() if meta.get("ticker") else None
+    if ticker is None:
+        for tok in re.findall(r"\b[A-Z]{2,5}\b", text):
+            if tok in known_tickers:
+                ticker = tok
+                break
+
+    as_of_date = str(meta["as_of_date"]) if meta.get("as_of_date") else None
+    if as_of_date is None:
+        m_date = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+        if m_date:
+            as_of_date = m_date.group(1)
+
+    skill = str(meta.get("skill") or "").strip().lower()
+    if not skill and re.search(r"(?i)\b(supply[\s\-]?chain|shock|exposure|graph|hops?)\b", text):
+        skill = "supply-chain-exposure"
+
+    max_hops = int(meta.get("max_hops") or 2)
+    return ticker, as_of_date, skill or "sec-pit-research", max_hops
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application."""
     cfg = settings or Settings()
@@ -351,12 +383,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.get("/graph/{ticker}")
-    async def graph_endpoint(ticker: str) -> JSONResponse:
-        _ = ticker
-        return JSONResponse(
-            status_code=501,
-            content={"detail": "Phase 2 capability not yet active."},
-        )
+    @app.get("/api/v1/graph/{ticker}")
+    async def graph_endpoint(
+        ticker: str,
+        as_of_date: str | None = None,
+        max_hops: int = 2,
+    ) -> dict[str, object]:
+        try:
+            return await orchestrator.trace_supply_chain_exposure(
+                ticker=ticker,
+                as_of_date=as_of_date,
+                max_hops=max_hops,
+            )
+        except InvalidQueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except UnknownTickerError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/.well-known/agent-card.json")
     async def agent_card(request: Request) -> dict[str, object]:
@@ -391,7 +433,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "accession-backed citations."
                     ),
                     "tags": ["finance", "sec-edgar", "xbrl", "rag"],
-                }
+                },
+                {
+                    "id": "supply-chain-exposure",
+                    "name": "Bitemporal Supply-Chain Exposure & Shock Trace",
+                    "description": (
+                        "Traces 1-2 hop upstream/downstream dependencies and "
+                        "COMPETES_WITH peers strictly as of an As-Of Cutoff."
+                    ),
+                    "tags": ["supply-chain", "knowledge-graph", "shock-trace"],
+                },
             ],
         }
 
@@ -423,7 +474,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 },
             )
 
-        answer = await orchestrator.answer_query(query=text)
+        known_tickers = {i.ticker.upper() for i in orchestrator.list_issuers()}
+        a2a_ticker, a2a_as_of, skill, max_hops = _extract_a2a_routing(params, text, known_tickers)
+        try:
+            if skill == "supply-chain-exposure" and a2a_ticker:
+                graph_payload = await orchestrator.trace_supply_chain_exposure(
+                    ticker=a2a_ticker,
+                    as_of_date=a2a_as_of,
+                    max_hops=max_hops,
+                )
+                reply_text = json.dumps(graph_payload, default=str)
+            else:
+                answer = await orchestrator.answer_query(
+                    query=text,
+                    ticker=a2a_ticker,
+                    as_of_date=a2a_as_of,
+                )
+                reply_text = answer.answer
+        except (InvalidQueryError, UnknownTickerError) as exc:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": str(exc)},
+                },
+            )
         if method in {"SendStreamingMessage", "message/stream"}:
 
             async def a2a_stream() -> AsyncIterator[str]:
@@ -435,7 +511,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "message": {
                             "messageId": str(uuid.uuid4()),
                             "role": "ROLE_AGENT",
-                            "parts": [{"text": answer.answer}],
+                            "parts": [{"text": reply_text}],
                         }
                     },
                 }
@@ -458,7 +534,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "message": {
                     "messageId": str(uuid.uuid4()),
                     "role": "ROLE_AGENT",
-                    "parts": [{"text": answer.answer}],
+                    "parts": [{"text": reply_text}],
                 }
             },
         }

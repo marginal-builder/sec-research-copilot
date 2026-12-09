@@ -156,10 +156,39 @@ def verify_pit_and_indexes_postgres(direct_dsn: str) -> dict[str, object]:
                 )
                 gin_plan = "\n".join(str(r[0]) for r in cur.fetchall())
 
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM information_schema.tables
+                    WHERE table_schema = 'public'
+                      AND table_name = 'gold_supply_chain_edges'
+                    """
+                )
+                has_graph_table = bool((cur.fetchone() or (0,))[0])
+                graph_edge_count = 0
+                graph_anomalies = 0
+                if has_graph_table:
+                    cur.execute("SELECT COUNT(*) FROM gold_supply_chain_edges")
+                    graph_edge_count = int((cur.fetchone() or (0,))[0])
+                    cur.execute(
+                        """
+                        SELECT COUNT(*)
+                        FROM gold_supply_chain_edges
+                        WHERE source_cik = target_cik
+                           OR filed_at_utc > NOW()
+                           OR (relation_type = 'COMPETES_WITH' AND source_cik >= target_cik)
+                        """
+                    )
+                    graph_anomalies = int((cur.fetchone() or (0,))[0])
+
     return {
         "pit_anomalies": anomalies,
         "lag_by_form": lag_by_form,
         "hnsw_plan": hnsw_plan,
         "hnsw_no_seqscan_plan": hnsw_no_seqscan_plan,
         "gin_plan": gin_plan,
+        "graph_table_present": has_graph_table,
+        "graph_edge_count": graph_edge_count,
+        "graph_anomalies": graph_anomalies,
     }

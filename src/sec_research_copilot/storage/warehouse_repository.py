@@ -14,6 +14,7 @@ from sec_research_copilot.contracts.models import RiskDiffReport, UniverseIssuer
 from sec_research_copilot.ingest.bronze import BronzeManifestRecord
 from sec_research_copilot.ingest.fx import FxRateRow
 from sec_research_copilot.transform.chunker import FilingChunk
+from sec_research_copilot.transform.graph_extractor import SupplyChainEdge
 from sec_research_copilot.transform.pit import GoldFundamentalFact, GoldShockEvent
 from sec_research_copilot.transform.xbrl import SilverXbrlFact
 
@@ -78,6 +79,9 @@ class WarehouseRepository(Protocol):
 
     def insert_bronze_manifest(self, records: Sequence[BronzeManifestRecord]) -> int:
         """Insert new Bronze manifest records into ``ops_bronze_manifest``."""
+
+    def upsert_supply_chain_edges(self, edges: Sequence[SupplyChainEdge]) -> int:
+        """Idempotently upsert bitemporal Phase 2 edges into ``gold_supply_chain_edges``."""
 
 
 class PostgresWarehouseRepository:
@@ -430,6 +434,53 @@ class PostgresWarehouseRepository:
             )
         return len(records)
 
+    def upsert_supply_chain_edges(self, edges: Sequence[SupplyChainEdge]) -> int:
+        if not edges:
+            return 0
+        with self._conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO gold_supply_chain_edges (
+                    edge_id, source_cik, target_cik, source_ticker, target_ticker,
+                    disclosing_cik, relation_type, source_accession, form_type,
+                    filed_at_utc, valid_from, valid_to, source_chunk_id,
+                    evidence_span, confidence, extractor_version, extracted_at_utc
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                )
+                ON CONFLICT (
+                    source_cik, target_cik, relation_type, source_accession, extractor_version
+                ) DO UPDATE SET
+                    evidence_span = EXCLUDED.evidence_span,
+                    confidence = EXCLUDED.confidence,
+                    source_chunk_id = EXCLUDED.source_chunk_id,
+                    extracted_at_utc = EXCLUDED.extracted_at_utc
+                """,
+                [
+                    (
+                        e.edge_id,
+                        e.source_cik,
+                        e.target_cik,
+                        e.source_ticker,
+                        e.target_ticker,
+                        e.disclosing_cik,
+                        e.relation_type,
+                        e.source_accession,
+                        e.form_type,
+                        e.filed_at_utc,
+                        e.valid_from,
+                        e.valid_to,
+                        e.source_chunk_id,
+                        e.evidence_span,
+                        e.confidence,
+                        e.extractor_version,
+                        e.extracted_at_utc,
+                    )
+                    for e in edges
+                ],
+            )
+        return len(edges)
+
 
 @dataclass
 class InMemoryWarehouseRepository:
@@ -447,6 +498,7 @@ class InMemoryWarehouseRepository:
     chunks: dict[str, tuple[FilingChunk, list[float], str]] = field(default_factory=dict)
     risk_diffs: dict[str, RiskDiffReport] = field(default_factory=dict)
     manifest_records: list[BronzeManifestRecord] = field(default_factory=list)
+    supply_chain_edges: dict[str, SupplyChainEdge] = field(default_factory=dict)
 
     def load_bronze_manifest_shas(self) -> dict[tuple[str, str | None], str]:
         return dict(self.bronze_shas)
@@ -526,3 +578,12 @@ class InMemoryWarehouseRepository:
     def insert_bronze_manifest(self, records: Sequence[BronzeManifestRecord]) -> int:
         self.manifest_records.extend(records)
         return len(records)
+
+    def upsert_supply_chain_edges(self, edges: Sequence[SupplyChainEdge]) -> int:
+        for e in edges:
+            key = (
+                f"{e.source_cik}:{e.target_cik}:{e.relation_type}:"
+                f"{e.source_accession}:{e.extractor_version}"
+            )
+            self.supply_chain_edges[key] = e
+        return len(edges)

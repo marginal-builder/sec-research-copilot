@@ -69,5 +69,13 @@
     "as_of_date": "2099-12-31",
     "query": "???",
     "expect_invalid_error": true
+  },
+  {
+    "id": "live_nvda_supply_chain_graph",
+    "category": "phase2_graph",
+    "ticker": "NVDA",
+    "as_of_date": "2026-06-01",
+    "query": "Trace NVDA supply-chain exposure",
+    "use_graph_endpoint": true
   }
 ]

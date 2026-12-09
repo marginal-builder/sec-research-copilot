@@ -224,6 +224,7 @@ class LiveEvalCase(BaseModel):
     require_xbrl_metrics: list[str] = Field(default_factory=list)
     forbid_duplicate_quotes: bool = False
     forbid_novelty_badges: bool = False
+    use_graph_endpoint: bool = False
 
 
 class LiveCaseResult(BaseModel):
@@ -309,6 +310,40 @@ async def run_live_evals(
                     results.append(
                         LiveCaseResult(
                             id=case.id, passed=True, latency_ms=elapsed, route_taken="fast_fail"
+                        )
+                    )
+                continue
+
+            if case.use_graph_endpoint:
+                try:
+                    g_res = await orch.trace_supply_chain_exposure(
+                        ticker=case.ticker, as_of_date=case.as_of_date, max_hops=2
+                    )
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+                    latencies.append(elapsed)
+                    ok = (
+                        g_res.get("ticker") == case.ticker
+                        and "traversal" in g_res
+                        and "shock_exposure" in g_res
+                    )
+                    results.append(
+                        LiveCaseResult(
+                            id=case.id,
+                            passed=ok,
+                            latency_ms=elapsed,
+                            route_taken="graph_cte",
+                            reason=None if ok else "invalid_graph_payload",
+                        )
+                    )
+                except Exception as exc:
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+                    latencies.append(elapsed)
+                    results.append(
+                        LiveCaseResult(
+                            id=case.id,
+                            passed=False,
+                            latency_ms=elapsed,
+                            reason=f"{type(exc).__name__}: {exc}",
                         )
                     )
                 continue

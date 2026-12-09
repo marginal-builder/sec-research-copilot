@@ -62,4 +62,18 @@ def create_mcp_server(orchestrator: CopilotOrchestrator) -> MCPServer:
         report = await orchestrator.get_risk_factor_diff(ticker=ticker, as_of_date=as_of_date)
         return report.model_dump(mode="json")
 
+    @mcp.tool()
+    async def trace_supply_chain_exposure(
+        ticker: str,
+        as_of_date: str | None = None,
+        max_hops: int = 2,
+    ) -> dict[str, object]:
+        """Trace PIT-filtered 1-2 hop supply-chain exposure and competitor peers."""
+        try:
+            return await orchestrator.trace_supply_chain_exposure(
+                ticker=ticker, as_of_date=as_of_date, max_hops=max_hops
+            )
+        except (InvalidQueryError, UnknownTickerError) as exc:
+            return {"error": str(exc), "ticker": ticker, "abstained": True}
+
     return mcp

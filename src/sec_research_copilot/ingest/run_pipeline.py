@@ -50,6 +50,11 @@ from sec_research_copilot.transform.chunker import (
     FilingChunk,
     chunk_section_markdown,
 )
+from sec_research_copilot.transform.graph_extractor import (
+    SupplyChainEdge,
+    build_issuer_alias_index,
+    extract_edges_from_chunk,
+)
 from sec_research_copilot.transform.pit import compute_adjusted_shocks, resolve_pit_fundamentals
 from sec_research_copilot.transform.risk_diffs import compute_risk_diff
 from sec_research_copilot.transform.sections import (
@@ -215,9 +220,31 @@ async def run_unstructured_backfill(
             diff=diff,
         )
 
+    universe_issuers = load_universe(Path("config/universe.yaml"))
+    disclosing_issuer = next((i for i in universe_issuers if i.cik == cik.zfill(10)), None)
+    edge_count = 0
+    if disclosing_issuer is not None and chunks:
+        alias_index = build_issuer_alias_index(universe_issuers)
+        extracted_edges: list[SupplyChainEdge] = []
+        for ch in chunks:
+            if ch.section_code in ("BUSINESS", "RISK_FACTORS", "MDA"):
+                extracted_edges.extend(
+                    extract_edges_from_chunk(
+                        chunk_id=ch.chunk_id,
+                        disclosing_issuer=disclosing_issuer,
+                        accession_number=accession_number,
+                        form_type=form_type,
+                        filed_at_utc=filed_dt,
+                        chunk_text=ch.content_md,
+                        alias_index=alias_index,
+                    )
+                )
+        edge_count = repo.upsert_supply_chain_edges(extracted_edges)
+
     return {
         "chunks": len(chunks),
         "embedded": embedded_count,
+        "edges": edge_count,
         "incomplete_sections": len(incomplete),
         "quota_paused": int(quota_paused),
         "remaining_sections": remaining_sections,

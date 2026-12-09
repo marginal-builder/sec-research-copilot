@@ -16,7 +16,8 @@ def test_healthz_and_graph_stub() -> None:
         assert body["db_configured"] is False
 
         graph_resp = client.get("/graph/NVDA")
-        assert graph_resp.status_code == 501
+        assert graph_resp.status_code == 200
+        assert graph_resp.json()["ticker"] == "NVDA"
 
 
 def test_a2a_agent_card_and_send_message() -> None:
@@ -37,7 +38,7 @@ def test_a2a_agent_card_and_send_message() -> None:
         }
         assert required_fields.issubset(card.keys())
         skill_ids = {s["id"] for s in card["skills"]}
-        assert skill_ids == {"sec-pit-research"}
+        assert skill_ids == {"sec-pit-research", "supply-chain-exposure"}
 
         rpc_resp = client.post(
             "/a2a",
@@ -88,5 +89,6 @@ def test_mcp_initialize_and_tools_list_omits_phase2_tools() -> None:
             "get_pit_fundamentals",
             "search_sec_filings",
             "get_risk_factor_diff",
+            "trace_supply_chain_exposure",
         }
-        assert "trace_supply_chain_exposure" not in names
+        assert "trace_supply_chain_exposure" in names

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from sec_research_copilot.contracts.models import UniverseIssuer
 from sec_research_copilot.rag.verifier import extract_best_supporting_span
+from sec_research_copilot.transform.text_utils import split_sec_sentences
 
 EXTRACTOR_VERSION = "graph_v1"
 
@@ -32,6 +34,8 @@ GENERIC_ENTITY_STOPLIST = frozenset({
     "third-party suppliers",
     "third party suppliers",
     "third-party foundries",
+    "outsourcing partners",
+    "vendors",
     "sole source supplier",
     "sole-source supplier",
     "single source supplier",
@@ -44,29 +48,10 @@ GENERIC_ENTITY_STOPLIST = frozenset({
 })
 
 _GENERIC_PLACEHOLDER_RE = re.compile(r"(?i)^(?:customer|supplier|vendor|foundry)\s+[a-z0-9]$")
-_ABBR_DOT_RE = re.compile(r"(?i)\b(U\.S|U\.K|Inc|Corp|Co|Ltd|No|e\.g|i\.e)\.")
 _CORP_SUFFIX_RE = re.compile(
     r"(?i),?\s+\b(incorporated|inc\.?|corporation|corp\.?|company|co\.?|"
-    r"limited|ltd\.?|n\.v\.?|plc|holdings|platforms)\b\.?$"
+    r"limited|ltd\.?|n\.v\.?|plc|holdings|platforms|mfg\.?)\b\.?$"
 )
-
-_COMMON_TICKER_ALIASES: dict[str, tuple[str, ...]] = {
-    "TSM": ("tsmc", "taiwan semiconductor", "taiwan semiconductor manufacturing"),
-    "NVDA": ("nvidia",),
-    "ASML": ("asml",),
-    "AMAT": ("applied materials",),
-    "LRCX": ("lam research",),
-    "MU": ("micron", "micron technology"),
-    "INTC": ("intel",),
-    "AMD": ("amd", "advanced micro devices"),
-    "AVGO": ("broadcom",),
-    "QCOM": ("qualcomm",),
-    "MSFT": ("microsoft",),
-    "AAPL": ("apple",),
-    "AMZN": ("amazon", "aws"),
-    "GOOGL": ("alphabet", "google"),
-    "META": ("meta", "facebook"),
-}
 
 _COMPETES_RE = re.compile(r"(?i)\b(compete[sd]?\s+(?:with|against)|competitors?\s+include)\b")
 _UPSTREAM_RE = re.compile(
@@ -79,17 +64,47 @@ _DOWNSTREAM_RE = re.compile(
     r"accounted\s+for\s+\d+%?\s+of\s+(?:our\s+)?(?:total\s+)?(?:net\s+)?(?:revenue|sales)|"
     r"largest\s+customer)\b"
 )
-_EQUIPMENT_RE = re.compile(
-    r"(?i)\b(euv|lithography|etch|deposition|wafer\s+fab\s+equipment|semiconductor\s+equipment)\b"
+_DIRECTIONAL_RELATION_RULES: tuple[tuple[re.Pattern[str], RelationType], ...] = (
+    (
+        re.compile(
+            r"(?i)\b(euv|lithography|etch|deposition|wafer\s+fab\s+equipment|"
+            r"semiconductor\s+equipment)\b"
+        ),
+        "EQUIPMENT_SUPPLIER_TO",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(cowos|advanced\s+packaging|osat|assembly\s+and\s+test|chip\s+packaging)\b"
+        ),
+        "PACKAGING_PARTNER_OF",
+    ),
+    (
+        re.compile(
+            r"(?i)\b(foundry|wafer\s+fabrication|fabricat(?:e|ed|es|ing)|3nm|5nm)\b"
+        ),
+        "MANUFACTURES_FOR",
+    ),
 )
-_PACKAGING_RE = re.compile(
-    r"(?i)\b(cowos|advanced\s+packaging|osat|assembly\s+and\s+test|chip\s+packaging)\b"
-)
-_FOUNDRY_RE = re.compile(r"(?i)\b(foundry|wafer\s+fabrication|fabricat(?:e|ed|es|ing)|3nm|5nm)\b")
+
+
+@dataclass(frozen=True)
+class EdgeKey:
+    """Typed canonical key for bitemporal supply-chain edges."""
+
+    source_cik: str
+    target_cik: str
+    relation_type: RelationType
+
+    def storage_id(self, source_accession: str, extractor_version: str = EXTRACTOR_VERSION) -> str:
+        """Build deterministic primary key including ``source_accession`` and version."""
+        return (
+            f"{self.source_cik}:{self.target_cik}:{self.relation_type}:"
+            f"{source_accession}:{extractor_version}"
+        )
 
 
 class SupplyChainEdge(BaseModel):
-    """Canonical bitemporal edge matching ``gold_supply_chain_edges``."""
+    """Canonical 3-timestamp bitemporal edge matching ``gold_supply_chain_edges``."""
 
     edge_id: str
     source_cik: str = Field(..., pattern=r"^\d{10}$")
@@ -101,24 +116,40 @@ class SupplyChainEdge(BaseModel):
     source_accession: str
     form_type: str
     filed_at_utc: datetime
+    valid_from: date | None = None
+    valid_to: date | None = None
+    extracted_at_utc: datetime = Field(default_factory=lambda: datetime.now(tz=UTC))
     source_chunk_id: str
     evidence_span: str
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     extractor_version: str = EXTRACTOR_VERSION
+    corroborated: bool = False
+    disclosure_count: int = 1
+
+
+def _classify_directional_relation(sentence: str) -> RelationType:
+    for pattern, rel_type in _DIRECTIONAL_RELATION_RULES:
+        if pattern.search(sentence):
+            return rel_type
+    return "SUPPLIES_TO"
 
 
 def build_issuer_alias_index(issuers: Sequence[UniverseIssuer]) -> dict[str, UniverseIssuer]:
-    """Build normalized lowercase alias -> ``UniverseIssuer`` lookup map."""
+    """Build normalized lowercase alias -> ``UniverseIssuer`` lookup map from universe/dim."""
     index: dict[str, UniverseIssuer] = {}
     for issuer in issuers:
         index[issuer.ticker.lower()] = issuer
         full = issuer.legal_name.strip().lower()
         index[full] = issuer
         short = _CORP_SUFFIX_RE.sub("", full).strip(" ,.")
+        # Strip chained corporate suffixes (e.g. "Taiwan Semiconductor Mfg. Co.")
+        short = _CORP_SUFFIX_RE.sub("", short).strip(" ,.")
         if short and len(short) >= 2:
             index[short] = issuer
-        for alias in _COMMON_TICKER_ALIASES.get(issuer.ticker.upper(), ()):
-            index[alias] = issuer
+        for alias in issuer.aliases:
+            norm = alias.strip().lower()
+            if norm:
+                index[norm] = issuer
     return index
 
 
@@ -157,37 +188,27 @@ def normalize_edge_polarity(
     return disclosing, counterparty, relation_type
 
 
-def _split_sentences_abbr_safe(text: str) -> list[str]:
-    body = text.strip()
-    if body.startswith("[") and "\n" in body:
-        body = body.split("\n", 1)[1].strip()
-    protected = _ABBR_DOT_RE.sub(lambda m: m.group(0)[:-1] + "\x00", body)
-    return [
-        s.replace("\x00", ".").strip()
-        for s in re.split(r"(?<=[.!?])\s+|\n+", protected)
-        if len(s.strip()) >= 20
-    ]
-
-
 def _find_governed_mentions(
     sentence: str,
     *,
     disclosing_cik: str,
     alias_index: Mapping[str, UniverseIssuer],
 ) -> list[UniverseIssuer]:
-    """Find distinct governed counterparties mentioned in ``sentence``."""
+    """Find distinct governed counterparties mentioned in ``sentence`` via stoplist check."""
     found: dict[str, UniverseIssuer] = {}
-    # Check longest aliases first so "taiwan semiconductor" beats shorter tokens
     for alias in sorted(alias_index.keys(), key=len, reverse=True):
-        issuer = alias_index[alias]
-        if issuer.cik == disclosing_cik or issuer.cik in found:
+        candidate_issuer = alias_index[alias]
+        if candidate_issuer.cik == disclosing_cik or candidate_issuer.cik in found:
             continue
-        # Require uppercase match for 2-4 char ticker aliases to avoid common English words
-        if alias == issuer.ticker.lower() and len(alias) <= 4:
-            if re.search(rf"\b{re.escape(issuer.ticker)}\b", sentence):
-                found[issuer.cik] = issuer
-        elif re.search(rf"(?i)\b{re.escape(alias)}\b", sentence):
-            found[issuer.cik] = issuer
+        if alias == candidate_issuer.ticker.lower() and len(alias) <= 4:
+            match = re.search(rf"\b{re.escape(candidate_issuer.ticker)}\b", sentence)
+        else:
+            match = re.search(rf"(?i)\b{re.escape(alias)}\b", sentence)
+        if not match:
+            continue
+        resolved = resolve_entity_alias(match.group(0), alias_index)
+        if resolved is not None and resolved.cik != disclosing_cik:
+            found[resolved.cik] = resolved
     return list(found.values())
 
 
@@ -200,12 +221,16 @@ def extract_edges_from_chunk(
     filed_at_utc: datetime,
     chunk_text: str,
     alias_index: Mapping[str, UniverseIssuer],
+    extractor_version: str = EXTRACTOR_VERSION,
 ) -> list[SupplyChainEdge]:
     """Extract entailment-verified, canonically polarized edges from one filing chunk."""
     edges: list[SupplyChainEdge] = []
     seen_ids: set[str] = set()
+    body = chunk_text.strip()
+    if body.startswith("[") and "\n" in body:
+        body = body.split("\n", 1)[1].strip()
 
-    for sent in _split_sentences_abbr_safe(chunk_text):
+    for sent in split_sec_sentences(body, min_len=20):
         direction: Literal["upstream", "downstream", "symmetric"] | None = None
         rel_type: RelationType = "SUPPLIES_TO"
 
@@ -214,24 +239,10 @@ def extract_edges_from_chunk(
             rel_type = "COMPETES_WITH"
         elif _UPSTREAM_RE.search(sent):
             direction = "upstream"
-            if _EQUIPMENT_RE.search(sent):
-                rel_type = "EQUIPMENT_SUPPLIER_TO"
-            elif _PACKAGING_RE.search(sent):
-                rel_type = "PACKAGING_PARTNER_OF"
-            elif _FOUNDRY_RE.search(sent):
-                rel_type = "MANUFACTURES_FOR"
-            else:
-                rel_type = "SUPPLIES_TO"
+            rel_type = _classify_directional_relation(sent)
         elif _DOWNSTREAM_RE.search(sent):
             direction = "downstream"
-            if _EQUIPMENT_RE.search(sent):
-                rel_type = "EQUIPMENT_SUPPLIER_TO"
-            elif _PACKAGING_RE.search(sent):
-                rel_type = "PACKAGING_PARTNER_OF"
-            elif _FOUNDRY_RE.search(sent):
-                rel_type = "MANUFACTURES_FOR"
-            else:
-                rel_type = "SUPPLIES_TO"
+            rel_type = _classify_directional_relation(sent)
 
         if direction is None:
             continue
@@ -246,6 +257,7 @@ def extract_edges_from_chunk(
         if not entailed:
             continue
 
+        extracted_ts = datetime.now(tz=UTC)
         for counterparty in mentions:
             src, tgt, canon_rel = normalize_edge_polarity(
                 disclosing=disclosing_issuer,
@@ -255,7 +267,12 @@ def extract_edges_from_chunk(
             )
             if src.cik == tgt.cik:
                 continue
-            edge_id = f"{src.cik}:{tgt.cik}:{canon_rel}:{accession_number}"
+            key = EdgeKey(
+                source_cik=src.cik,
+                target_cik=tgt.cik,
+                relation_type=canon_rel,
+            )
+            edge_id = key.storage_id(accession_number, extractor_version)
             if edge_id in seen_ids:
                 continue
             seen_ids.add(edge_id)
@@ -271,9 +288,12 @@ def extract_edges_from_chunk(
                     source_accession=accession_number,
                     form_type=form_type,
                     filed_at_utc=filed_at_utc,
+                    valid_from=filed_at_utc.date(),
+                    extracted_at_utc=extracted_ts,
                     source_chunk_id=chunk_id,
                     evidence_span=best_span,
                     confidence=min(1.0, round(max(0.5, score), 4)),
+                    extractor_version=extractor_version,
                 )
             )
     return edges

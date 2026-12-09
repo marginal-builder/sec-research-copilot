@@ -120,7 +120,7 @@ def test_clean_fragment_lead_in_expands_lowercase_sub_item() -> None:
 
 def test_live_eval_fails_loudly_when_unconfigured(tmp_path: Path) -> None:
     """evals/runner.py --live must exit non-zero when DATABASE_URL or LLM key is unset."""
-    assert len(load_live_cases()) == 8
+    assert len(load_live_cases()) == 9
     env = {
         k: v
         for k, v in os.environ.items()

@@ -56,6 +56,7 @@ class UniverseIssuer(BaseModel):
     xbrl_taxonomy: Literal["us-gaap", "ifrs-full"]
     native_currency: str
     verify_scale_in_filing: bool = False
+    aliases: list[str] = Field(default_factory=list)
 
     @field_validator("cik", mode="before")
     @classmethod

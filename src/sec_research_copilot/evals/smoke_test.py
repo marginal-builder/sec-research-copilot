@@ -40,6 +40,12 @@ def _assert_endpoints(client: Any, prefix: str = "") -> None:
     assert "event: stage" in sse.text
     assert "event: answer" in sse.text
 
+    graph = client.get(f"{prefix}/graph/NVDA")
+    assert graph.status_code == 200, f"/graph/NVDA failed: {graph.status_code}"
+    assert graph.json()["ticker"] == "NVDA"
+    assert "traversal" in graph.json()
+    assert "shock_exposure" in graph.json()
+
     # 2. MCP Streamable HTTP initialize + tools/list
     mcp_headers = {"Accept": "application/json, text/event-stream"}
     init = client.post(
@@ -66,7 +72,7 @@ def _assert_endpoints(client: Any, prefix: str = "") -> None:
     assert tools.status_code == 200, f"MCP tools/list failed: {tools.status_code}"
     names = {t["name"] for t in tools.json()["result"]["tools"]}
     assert "get_pit_fundamentals" in names
-    assert "trace_supply_chain_exposure" not in names
+    assert "trace_supply_chain_exposure" in names
 
     # 3. A2A v1.0 Agent Card + SendMessage
     card = client.get(f"{prefix}/.well-known/agent-card.json")
@@ -84,6 +90,23 @@ def _assert_endpoints(client: Any, prefix: str = "") -> None:
     )
     assert a2a.status_code == 200, f"A2A SendMessage failed: {a2a.status_code}"
     assert a2a.headers.get("a2a-version") == "1.0"
+
+    a2a_graph = client.post(
+        f"{prefix}/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": "smoke-2",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "Trace supply-chain exposure for NVDA as of 2026-06-01"}],
+                }
+            },
+        },
+    )
+    assert a2a_graph.status_code == 200, f"A2A graph failed: {a2a_graph.status_code}"
+    assert "shock_exposure" in a2a_graph.json()["result"]["message"]["parts"][0]["text"]
 
 
 def run_in_memory_smoke_test() -> None:

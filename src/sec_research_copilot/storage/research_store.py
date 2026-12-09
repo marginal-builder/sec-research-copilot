@@ -15,6 +15,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from sec_research_copilot.contracts.models import QueryTraceRecord, UniverseIssuer
 from sec_research_copilot.rag.retrieval import RetrievalCandidate
+from sec_research_copilot.transform.graph_extractor import SupplyChainEdge
 
 
 @runtime_checkable
@@ -106,6 +107,15 @@ class ResearchStore(Protocol):
 
     async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
         """Return recent query traces ordered by ``created_at_utc DESC``."""
+
+    async def get_supply_chain_subgraph(
+        self,
+        *,
+        root_cik: str,
+        as_of_cutoff: datetime,
+        max_hops: int = 2,
+    ) -> list[SupplyChainEdge]:
+        """Return PIT-filtered 1-2 hop supply-chain edges reachable from ``root_cik``."""
 
 
 def _row_to_candidate(row: dict[str, Any]) -> RetrievalCandidate:
@@ -454,6 +464,81 @@ class PostgresResearchStore:
                 rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
+    async def get_supply_chain_subgraph(
+        self,
+        *,
+        root_cik: str,
+        as_of_cutoff: datetime,
+        max_hops: int = 2,
+    ) -> list[SupplyChainEdge]:
+        norm_cik = root_cik.zfill(10)
+        bounded_hops = max(1, min(int(max_hops), 2))
+        cte_sql = """
+            WITH RECURSIVE graph_walk AS (
+                SELECT
+                    e.edge_id, e.source_cik, e.target_cik, e.source_ticker, e.target_ticker,
+                    e.disclosing_cik, e.relation_type, e.source_accession, e.form_type,
+                    e.filed_at_utc, e.valid_from, e.valid_to, e.extracted_at_utc,
+                    e.source_chunk_id, e.evidence_span, e.confidence, e.extractor_version,
+                    1 AS hop
+                FROM gold_supply_chain_edges e
+                WHERE e.filed_at_utc <= %s
+                  AND (e.source_cik = %s OR e.target_cik = %s)
+                UNION ALL
+                SELECT
+                    nxt.edge_id, nxt.source_cik, nxt.target_cik, nxt.source_ticker,
+                    nxt.target_ticker, nxt.disclosing_cik, nxt.relation_type,
+                    nxt.source_accession, nxt.form_type, nxt.filed_at_utc,
+                    nxt.valid_from, nxt.valid_to, nxt.extracted_at_utc,
+                    nxt.source_chunk_id, nxt.evidence_span, nxt.confidence,
+                    nxt.extractor_version, gw.hop + 1 AS hop
+                FROM gold_supply_chain_edges nxt
+                JOIN graph_walk gw
+                  ON (
+                      nxt.source_cik IN (gw.source_cik, gw.target_cik)
+                      OR nxt.target_cik IN (gw.source_cik, gw.target_cik)
+                  )
+                WHERE gw.hop < %s
+                  AND nxt.filed_at_utc <= %s
+            )
+            SELECT DISTINCT ON (edge_id)
+                edge_id, source_cik, target_cik, source_ticker, target_ticker,
+                disclosing_cik, relation_type, source_accession, form_type,
+                filed_at_utc, valid_from, valid_to, extracted_at_utc,
+                source_chunk_id, evidence_span, confidence, extractor_version
+            FROM graph_walk
+            ORDER BY edge_id, hop ASC
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    cte_sql,
+                    (as_of_cutoff, norm_cik, norm_cik, bounded_hops, as_of_cutoff),
+                )
+                rows = await cur.fetchall()
+        return [
+            SupplyChainEdge(
+                edge_id=str(r["edge_id"]),
+                source_cik=str(r["source_cik"]).strip(),
+                target_cik=str(r["target_cik"]).strip(),
+                source_ticker=str(r["source_ticker"]),
+                target_ticker=str(r["target_ticker"]),
+                disclosing_cik=str(r["disclosing_cik"]).strip(),
+                relation_type=r["relation_type"],
+                source_accession=str(r["source_accession"]),
+                form_type=str(r["form_type"]),
+                filed_at_utc=r["filed_at_utc"],
+                valid_from=r["valid_from"],
+                valid_to=r["valid_to"],
+                extracted_at_utc=r["extracted_at_utc"],
+                source_chunk_id=str(r["source_chunk_id"]),
+                evidence_span=str(r["evidence_span"]),
+                confidence=float(r["confidence"]),
+                extractor_version=str(r["extractor_version"]),
+            )
+            for r in rows
+        ]
+
 
 @dataclass(frozen=True)
 class InMemoryChunkRecord:
@@ -487,6 +572,7 @@ class InMemoryResearchStore:
     flag_counts_by_day: dict[str, int] = field(default_factory=dict)
     semantic_cache: list[dict[str, Any]] = field(default_factory=list)
     traces: list[QueryTraceRecord] = field(default_factory=list)
+    supply_chain_edges: list[SupplyChainEdge] = field(default_factory=list)
 
     async def ping(self) -> None:
         return None
@@ -688,3 +774,25 @@ class InMemoryResearchStore:
 
     async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
         return [t.model_dump(mode="json") for t in reversed(self.traces[-limit:])]
+
+    async def get_supply_chain_subgraph(
+        self,
+        *,
+        root_cik: str,
+        as_of_cutoff: datetime,
+        max_hops: int = 2,
+    ) -> list[SupplyChainEdge]:
+        norm_cik = root_cik.zfill(10)
+        bounded_hops = max(1, min(int(max_hops), 2))
+        pit_edges = [e for e in self.supply_chain_edges if e.filed_at_utc <= as_of_cutoff]
+        frontier: set[str] = {norm_cik}
+        collected: dict[str, SupplyChainEdge] = {}
+        for _ in range(bounded_hops):
+            next_frontier: set[str] = set()
+            for e in pit_edges:
+                if e.source_cik in frontier or e.target_cik in frontier:
+                    collected[e.edge_id] = e
+                    next_frontier.add(e.source_cik)
+                    next_frontier.add(e.target_cik)
+            frontier |= next_frontier
+        return list(collected.values())

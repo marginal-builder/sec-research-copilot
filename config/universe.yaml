@@ -42,6 +42,7 @@ issuers:
     xbrl_taxonomy: "ifrs-full"
     native_currency: "TWD"
     verify_scale_in_filing: true
+    aliases: ["tsmc", "taiwan semiconductor", "taiwan semiconductor manufacturing"]
   - cik: "0000723125"
     legal_name: "Micron Technology, Inc."
     ticker: "MU"
@@ -132,6 +133,7 @@ issuers:
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
+    aliases: ["aws", "amazon"]
   - cik: "0001652044"
     legal_name: "Alphabet Inc."
     ticker: "GOOGL"
@@ -142,6 +144,7 @@ issuers:
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
+    aliases: ["google", "alphabet"]
   - cik: "0001326801"
     legal_name: "Meta Platforms, Inc."
     ticker: "META"
@@ -152,3 +155,4 @@ issuers:
     forms: ["10-K", "10-Q", "8-K"]
     xbrl_taxonomy: "us-gaap"
     native_currency: "USD"
+    aliases: ["meta", "facebook"]
