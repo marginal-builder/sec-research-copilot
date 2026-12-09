@@ -37,6 +37,7 @@ from sec_research_copilot.ingest.tiingo import fetch_tiingo_eod, parse_tiingo_eo
 from sec_research_copilot.rag.embedder import (
     EMBEDDING_DIMS,
     EMBEDDING_MODEL_ID,
+    EmbeddingQuotaExhaustedError,
     GeminiEmbedder,
 )
 from sec_research_copilot.transform.chunker import (
@@ -87,6 +88,7 @@ async def run_unstructured_backfill(
     bronze: BronzeStore,
     embedder: GeminiEmbedder | None,
     is_fpi: bool = False,
+    embedding_paused: bool = False,
 ) -> dict[str, int]:
     """Store sanitized Bronze HTML, extract sections/chunks/diffs, and resume embeddings."""
     from datetime import datetime as _dt
@@ -136,6 +138,8 @@ async def run_unstructured_backfill(
         )
 
     embedded_count = 0
+    quota_paused = embedding_paused
+    remaining_sections = 0
     if chunks and embedder is not None:
         chunks_by_sec: dict[str, list[FilingChunk]] = {}
         for ch in chunks:
@@ -168,12 +172,26 @@ async def run_unstructured_backfill(
                 ]
                 if not to_embed:
                     continue
+                if quota_paused:
+                    remaining_sections += 1
+                    continue
 
-                embedded_pairs: list[tuple[FilingChunk, list[float]]] = []
-                for b_start in range(0, len(to_embed), 20):
-                    batch_chunks = to_embed[b_start : b_start + 20]
-                    vectors = await embedder.embed_documents([c.content_md for c in batch_chunks])
-                    embedded_pairs.extend(zip(batch_chunks, vectors, strict=True))
+                try:
+                    vectors = await embedder.embed_documents([c.content_md for c in to_embed])
+                except EmbeddingQuotaExhaustedError:
+                    import logging
+
+                    logging.getLogger(__name__).warning(
+                        "Embedding quota exhausted at %s (%s %s); checkpointing.",
+                        ticker,
+                        accession_number,
+                        sec_code,
+                    )
+                    quota_paused = True
+                    remaining_sections += 1
+                    continue
+
+                embedded_pairs = list(zip(to_embed, vectors, strict=True))
 
                 if needs_replace:
                     cur.execute(
@@ -254,6 +272,8 @@ async def run_unstructured_backfill(
         "chunks": len(chunks),
         "embedded": embedded_count,
         "incomplete_sections": len(incomplete),
+        "quota_paused": int(quota_paused),
+        "remaining_sections": remaining_sections,
     }
 
 
@@ -307,8 +327,10 @@ async def run_milestone1_pipeline(
     chunk_count = 0
     embedded_count = 0
     incomplete_count = 0
+    quota_paused = False
+    remaining_sections = 0
     embedder = (
-        GeminiEmbedder(settings.gemini_api_key, min_batch_interval_seconds=2.0)
+        GeminiEmbedder(settings.gemini_api_key, min_batch_interval_seconds=1.0)
         if include_unstructured and settings.gemini_api_key
         else None
     )
@@ -609,10 +631,14 @@ async def run_milestone1_pipeline(
                                 bronze=bronze,
                                 embedder=embedder,
                                 is_fpi=("20-F" in issuer.forms),
+                                embedding_paused=quota_paused,
                             )
                             chunk_count += res["chunks"]
                             embedded_count += res["embedded"]
                             incomplete_count += res.get("incomplete_sections", 0)
+                            if res.get("quota_paused", 0):
+                                quota_paused = True
+                            remaining_sections += res.get("remaining_sections", 0)
 
                 for rec in bronze.manifest:
                     cur.execute(
@@ -640,6 +666,8 @@ async def run_milestone1_pipeline(
         "chunks": chunk_count,
         "embedded": embedded_count,
         "incomplete_sections": incomplete_count,
+        "embedding_quota_paused": int(quota_paused),
+        "remaining_sections": remaining_sections,
         "bronze_uploaded": bronze.uploaded_count,
         "bronze_skipped": bronze.skipped_count,
     }
@@ -672,6 +700,11 @@ def main() -> None:
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(f"### Daily Ingest Summary\n\n`{json.dumps(counts)}`\n")
+            if counts.get("embedding_quota_paused"):
+                fh.write(
+                    f"\n> **Checkpoint:** Gemini embedding quota paused cleanly with "
+                    f"`{counts.get('remaining_sections', 0)}` section(s) queued for next run.\n"
+                )
             if counts.get("incomplete_sections", 0) > 0:
                 fh.write(
                     f"\n> **Warning:** {counts['incomplete_sections']} incomplete annual "

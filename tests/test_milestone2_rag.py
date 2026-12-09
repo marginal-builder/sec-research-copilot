@@ -533,3 +533,105 @@ def test_bullet_aware_span_extraction_avoids_runon_lists() -> None:
     assert "memory components" in best.lower()
     assert "32" not in best
     assert "•" not in best
+
+
+def test_token_packed_embedder_batches_and_quota_checkpoint(monkeypatch) -> None:
+    import asyncio
+    from datetime import UTC, datetime
+
+    import httpx
+
+    from sec_research_copilot.ingest.bronze import BronzeStore
+    from sec_research_copilot.ingest.run_pipeline import run_unstructured_backfill
+    from sec_research_copilot.rag.embedder import (
+        EmbeddingQuotaExhaustedError,
+        GeminiEmbedder,
+        pack_token_batches,
+    )
+
+    # 1. Batch packing respects both max_items and max_tokens
+    chunks = [" ".join(["word"] * 100) for _ in range(150)]  # ~130 tokens each
+    batches = pack_token_batches(chunks, max_items=100, max_tokens=15_000)
+    assert len(batches) == 2
+    assert len(batches[0]) == 100
+    assert len(batches[1]) == 50
+
+    small_token_batches = pack_token_batches(chunks[:20], max_items=100, max_tokens=1_000)
+    assert len(small_token_batches) >= 3
+    assert all(len(b) <= 7 for b in small_token_batches)
+
+    # 2. HTTP 429 after retries raises EmbeddingQuotaExhaustedError
+    async def always_429(self, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "0"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", always_429)
+    embedder = GeminiEmbedder("test-key", target_tpm=0)
+    try:
+        asyncio.run(embedder.embed_documents(["hello world"]))
+        raise AssertionError("Expected EmbeddingQuotaExhaustedError")
+    except EmbeddingQuotaExhaustedError:
+        pass
+
+    # 3. run_unstructured_backfill checkpoints committed sections & pauses on quota exhaustion
+    class FakeCursor:
+        def __init__(self) -> None:
+            self.inserts = 0
+
+        def __enter__(self) -> "FakeCursor":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: object = None) -> None:
+            return None
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return []
+
+        def executemany(self, sql: str, seq: list[object]) -> None:
+            self.inserts += len(seq)
+
+    class FakeConn:
+        def __init__(self) -> None:
+            self.cur = FakeCursor()
+
+        def cursor(self) -> FakeCursor:
+            return self.cur
+
+    class FakeEmbedder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            self.calls += 1
+            if self.calls == 1:
+                return [[0.1] * 768 for _ in texts]
+            raise EmbeddingQuotaExhaustedError("429")
+
+    html = (
+        b"<html><body>"
+        b"<h1>Item 1A. Risk Factors</h1><p>Supply constraints may hurt revenue.</p>"
+        b"<h1>Item 7. Management's Discussion and Analysis</h1><p>Revenue grew 50% YoY.</p>"
+        b"</body></html>"
+    )
+
+    conn = FakeConn()
+    res = asyncio.run(
+        run_unstructured_backfill(
+            conn=conn,  # type: ignore[arg-type]
+            cik="0001045810",
+            ticker="NVDA",
+            form_type="10-K",
+            accession_number="0001045810-26-000001",
+            filed_at_utc=datetime(2026, 2, 26, tzinfo=UTC),
+            filing_html=html,
+            primary_doc="nvda-10k.htm",
+            bronze=BronzeStore(),
+            embedder=FakeEmbedder(),  # type: ignore[arg-type]
+        )
+    )
+    assert res["quota_paused"] == 1
+    assert res["remaining_sections"] == 1
+    assert res["embedded"] >= 1
+    assert conn.cur.inserts == res["embedded"]

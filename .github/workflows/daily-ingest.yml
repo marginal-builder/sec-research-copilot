@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: edgar-ingest
+  group: daily-ingest
   cancel-in-progress: false
 
 permissions:
