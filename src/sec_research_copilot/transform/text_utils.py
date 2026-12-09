@@ -27,13 +27,66 @@ def strip_layout_table_pipes(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+_TERMINAL_PUNCT_RE = re.compile(r"[.!?:;]\s*$")
+_STRUCTURAL_START_RE = re.compile(
+    r"^(?:#{1,6}\s|\||(?:Item|ITEM|PART|NOTE)\s+\d|[-*•▪◦●]\s|\d+[.)]\s|\([a-z0-9]{1,3}\)\s)"
+)
+_MINOR_TITLE_WORDS = frozenset(
+    {"a", "an", "the", "and", "or", "of", "in", "on", "to", "for", "with", "by", "at", "from"}
+)
+
+
+def _looks_like_heading(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return False
+    if s.startswith(("#", "|")) or (s.startswith("[") and s.endswith("]")):
+        return True
+    if len(s) <= 80 and s.isupper() and any(ch.isalpha() for ch in s):
+        return True
+    words = s.split()
+    if 1 <= len(words) <= 10 and not s.endswith(","):
+        alpha_words = [w for w in words if any(ch.isalpha() for ch in w)]
+        if alpha_words and all(
+            w[0].isupper() or w.lower() in _MINOR_TITLE_WORDS for w in alpha_words
+        ):
+            has_cap = any(w[0].isupper() for w in alpha_words)
+            return has_cap and alpha_words[-1].lower() not in _MINOR_TITLE_WORDS
+    return False
+
+
+def repair_soft_line_wraps(text: str) -> str:
+    """Merge ``\\n`` / ``\\n\\n`` wraps inside sentences without joining headings or bullets."""
+    lines = text.splitlines()
+    out: list[str] = []
+    saw_blank = False
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            saw_blank = True
+            continue
+        if (
+            out
+            and out[-1]
+            and not _TERMINAL_PUNCT_RE.search(out[-1])
+            and not _looks_like_heading(out[-1])
+            and not _STRUCTURAL_START_RE.match(stripped)
+        ):
+            out[-1] = f"{out[-1]} {stripped}"
+        else:
+            if saw_blank and out:
+                out.append("")
+            out.append(stripped)
+        saw_blank = False
+    return "\n".join(out)
+
+
 def scrub_sec_page_artifacts(text: str) -> str:
     """Scrub SEC HTML page-break numbers, TOC footers, pipes, and mid-sentence breaks."""
     cleaned = strip_layout_table_pipes(text)
     cleaned = re.sub(r"\s+\b\d{1,3}\s+(?=[•▪◦●])", " ", cleaned)
     cleaned = re.sub(r"(?im)^\s*(?:table\s+of\s+contents|\d{1,3})\s*$", "", cleaned)
-    # Heal mid-sentence page breaks where a lowercase word continues on the next line
-    cleaned = re.sub(r"([a-z0-9,;])\s*\n{1,2}\s*([a-z])", r"\1 \2", cleaned)
+    cleaned = repair_soft_line_wraps(cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 

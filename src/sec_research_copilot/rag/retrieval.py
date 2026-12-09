@@ -366,6 +366,7 @@ class ChunkSearchStore(Protocol):
         query_embedding: list[float],
         as_of_cutoff: datetime,
         cik: str | None = None,
+        embedding_model_id: str | None = None,
         limit: int = 40,
     ) -> list[RetrievalCandidate]: ...
 
@@ -390,6 +391,7 @@ async def hybrid_search_store(
     sector_role: str | None = None,
     prefer_section: str | None = None,
     reranker: CloudflareReranker | None = None,
+    embedding_model_id: str | None = None,
     candidate_limit: int = 40,
     top_k: int = 8,
 ) -> RetrievalResult:
@@ -404,6 +406,7 @@ async def hybrid_search_store(
         query_embedding=query_embedding,
         as_of_cutoff=as_of_cutoff,
         cik=cik,
+        embedding_model_id=embedding_model_id,
         limit=candidate_limit,
     )
     for cand in dense_rows:

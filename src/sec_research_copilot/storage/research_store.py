@@ -52,6 +52,7 @@ class ResearchStore(Protocol):
         query_embedding: list[float],
         as_of_cutoff: datetime,
         cik: str | None = None,
+        embedding_model_id: str | None = None,
         limit: int = 40,
     ) -> list[RetrievalCandidate]:
         """Return top dense-vector filing chunks with ``filed_at_utc <= as_of_cutoff``."""
@@ -302,18 +303,22 @@ class PostgresResearchStore:
         query_embedding: list[float],
         as_of_cutoff: datetime,
         cik: str | None = None,
+        embedding_model_id: str | None = None,
         limit: int = 40,
     ) -> list[RetrievalCandidate]:
         vec_literal = "[" + ",".join(f"{x:.8f}" for x in query_embedding) + "]"
         cik_filter = "AND cik = %s" if cik else ""
+        model_filter = "AND embedding_model_id = %s" if embedding_model_id else ""
         params: list[object] = [as_of_cutoff]
         if cik:
             params.append(cik.zfill(10))
+        if embedding_model_id:
+            params.append(embedding_model_id)
         params.extend([vec_literal, limit])
         dense_sql = f"""
             SELECT chunk_id, cik, accession_number, form_type, filing_date, section_code, content_md
             FROM gold_filing_chunks
-            WHERE filed_at_utc <= %s {cik_filter}
+            WHERE filed_at_utc <= %s {cik_filter} {model_filter}
             ORDER BY embedding <=> %s::halfvec
             LIMIT %s
         """
@@ -797,8 +802,10 @@ class InMemoryResearchStore:
         query_embedding: list[float],
         as_of_cutoff: datetime,
         cik: str | None = None,
+        embedding_model_id: str | None = None,
         limit: int = 40,
     ) -> list[RetrievalCandidate]:
+        _ = embedding_model_id
         norm = cik.zfill(10) if cik else None
         eligible = [
             rec

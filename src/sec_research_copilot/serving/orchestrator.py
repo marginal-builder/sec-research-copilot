@@ -25,8 +25,10 @@ from sec_research_copilot.contracts.models import (
 )
 from sec_research_copilot.rag.embedder import (
     EMBEDDING_MODEL_ID,
+    Embedder,
     EmbeddingQuotaExhaustedError,
-    GeminiEmbedder,
+    create_embedder,
+    resolve_embedding_model_id,
 )
 from sec_research_copilot.rag.guardrails import (
     GroqPromptGuard,
@@ -68,11 +70,12 @@ def build_exact_cache_hash(
     normalized_query: str,
     prompt_version: str = PROMPT_VERSION,
     corpus_version: str = CORPUS_VERSION,
+    embedding_model_id: str = EMBEDDING_MODEL_ID,
 ) -> str:
     """Compute SHA-256 key for L1 ``ops_exact_cache``."""
     raw = (
         f"{cik or 'UNIVERSE'}|{as_of_cutoff.isoformat()}|"
-        f"{normalized_query}|{prompt_version}|{corpus_version}"
+        f"{normalized_query}|{prompt_version}|{corpus_version}|{embedding_model_id}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -207,12 +210,21 @@ class CopilotOrchestrator:
                 ticker, effective_cutoff, store=active_store
             )
 
+        embedder: Embedder | None = self._embedder or create_embedder(
+            self._settings, for_serving=True
+        )
+        embed_model_id = (
+            getattr(embedder, "model_id", resolve_embedding_model_id(self._settings))
+            if embedder is not None
+            else resolve_embedding_model_id(self._settings)
+        )
         norm_q = normalize_query_text(query)
         q_hash = hashlib.sha256(norm_q.encode("utf-8")).hexdigest()
         exact_hash = build_exact_cache_hash(
             cik=issuer.cik if issuer else None,
             as_of_cutoff=effective_cutoff,
             normalized_query=norm_q,
+            embedding_model_id=embed_model_id,
         )
 
         # L1 Exact Canonical Cache Lookup (<50ms, ZERO embedding/LLM calls)
@@ -270,21 +282,17 @@ class CopilotOrchestrator:
 
             domicile = issuer.domicile_country if issuer else None
             role = issuer.sector_role if issuer else None
-            serving_key = self._settings.serving_gemini_api_key or self._settings.gemini_api_key
-            embedder = self._embedder or (
-                GeminiEmbedder(serving_key) if serving_key else None
-            )
 
             # L2 Persistent Query-Embedding Cache Lookup -> Embed only on miss
             query_embedding = await active_store.lookup_query_embedding(
-                query_hash=q_hash, embed_model_version=EMBEDDING_MODEL_ID
+                query_hash=q_hash, embed_model_version=embed_model_id
             )
             if query_embedding is None and embedder is not None:
                 try:
                     query_embedding = await embedder.embed_query(query)
                     await active_store.write_query_embedding(
                         query_hash=q_hash,
-                        embed_model_version=EMBEDDING_MODEL_ID,
+                        embed_model_version=embed_model_id,
                         normalized_query=norm_q,
                         embedding=query_embedding,
                     )
@@ -303,6 +311,7 @@ class CopilotOrchestrator:
                     sector_role=role,
                     prefer_section=prefer_section,
                     reranker=self._reranker,
+                    embedding_model_id=embed_model_id,
                 )
                 candidates = ret.chunks
                 reranker_skipped = ret.reranker_skipped
@@ -365,6 +374,7 @@ class CopilotOrchestrator:
             uncovered_facets=uncovered_facets,
             exact_hash=exact_hash,
             normalized_query=norm_q,
+            embedding_model_id=embed_model_id,
             on_stage=on_stage,
         )
         return answer

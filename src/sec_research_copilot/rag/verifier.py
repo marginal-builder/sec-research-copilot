@@ -9,7 +9,11 @@ from typing import Any
 from pydantic import BaseModel
 
 from sec_research_copilot.contracts.models import CitationAnswer, CitationRef, ClaimWithCitation
-from sec_research_copilot.transform.text_utils import clean_fragment_lead_in, split_sec_sentences
+from sec_research_copilot.transform.text_utils import (
+    clean_fragment_lead_in,
+    repair_soft_line_wraps,
+    split_sec_sentences,
+)
 
 _SCALE_MULTIPLIERS: dict[str, float] = {
     "k": 1e3,
@@ -105,8 +109,15 @@ _BOILERPLATE_LEAD_RE = re.compile(
 )
 
 
+_MONTH_YEAR_RE = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\s+(?:19|20)\d{2}\b",
+    re.IGNORECASE,
+)
+
+
 def extract_ungrounded_entities(statement: str, cited_text: str) -> list[str]:
-    """Return regions, products, regulators, or supply-chain nouns missing from ``cited_text``."""
+    """Return regions, products, regulators, nouns, or Month YYYY missing from ``cited_text``."""
     stmt_lower = " ".join(statement.lower().split())
     cited_lower = " ".join(cited_text.lower().split())
     missing: list[str] = []
@@ -123,6 +134,10 @@ def extract_ungrounded_entities(statement: str, cited_text: str) -> list[str]:
             for alias in group
         ):
             missing.append(mentioned)
+    for m in _MONTH_YEAR_RE.finditer(stmt_lower):
+        phrase = " ".join(m.group(0).lower().split())
+        if phrase not in cited_lower and phrase not in missing:
+            missing.append(phrase)
     return missing
 
 
@@ -199,6 +214,7 @@ def extract_best_supporting_span(
     body = chunk_text.strip()
     if body.startswith("[") and "\n" in body:
         body = body.split("\n", 1)[1].strip()
+    body = repair_soft_line_wraps(body)
 
     stmt_tokens = _content_tokens(statement)
     if not stmt_tokens or not body:

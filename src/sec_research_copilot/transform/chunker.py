@@ -113,6 +113,8 @@ def _chunk_prose(
             continue
         if sentences and s[0].islower():
             sentences[-1] = f"{sentences[-1]} {s}"
+        elif not sentences and s[0].islower():
+            continue
         else:
             sentences.append(s)
 

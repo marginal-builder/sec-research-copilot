@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from sec_research_copilot.contracts.config import Settings
@@ -267,3 +268,105 @@ async def test_facet_coverage_gate_flags_missing_facet_and_trace_endpoint() -> N
         tr = client.get(f"/api/v1/traces/{ans.trace_id}")
         assert tr.status_code == 200
         assert tr.json()["trace_id"] == ans.trace_id
+
+
+def test_repair_soft_line_wraps_heals_broken_20f_sentences() -> None:
+    from sec_research_copilot.transform.text_utils import repair_soft_line_wraps
+
+    raw = (
+        "### Item 3.D Risk Factors\n\n"
+        "We recognized approximately NT$3\n\nbillion and NT$5.3 billion in losses.\n\n"
+        "Despite our\n\nefforts, any tariffs imposed on imports of\n\n"
+        "semiconductor manufacturing equipment could raise costs.\n\n"
+        "- First bullet point"
+    )
+    repaired = repair_soft_line_wraps(raw)
+    assert "NT$3 billion and NT$5.3 billion in losses." in repaired
+    assert "Despite our efforts, any tariffs imposed on imports of semiconductor" in repaired
+    assert "### Item 3.D Risk Factors\n\nWe recognized" in repaired
+    assert "\n\n- First bullet point" in repaired
+
+
+def test_verifier_rejects_ungrounded_calendar_month_year() -> None:
+    chunk_text = (
+        "We recognized approximately NT$3 billion and NT$5.3 billion in losses from "
+        "earthquakes, net of insurance claim, respectively, in the second quarter of 2024 "
+        "and the first quarter of 2025."
+    )
+    claim = ClaimWithCitation(
+        statement=(
+            "The company recognized losses from earthquakes in April 2024 and January 2025 "
+            "totaling NT$3 billion and NT$5.3 billion."
+        ),
+        citations=[
+            CitationRef(
+                index=1,
+                chunk_id="0001628280-26-025362#RISK_FACTORS#0020",
+                accession_number="0001628280-26-025362",
+                form_type="20-F",
+                filing_date="2026-04-16",
+                section_code="RISK_FACTORS",
+                quote_span=chunk_text,
+            )
+        ],
+    )
+    ans = CitationAnswer(
+        answer="Grounded summary.",
+        claims=[claim],
+        abstained=False,
+        route_taken="hybrid",
+        verifier_passed=True,
+    )
+    res = verify_citation_answer(
+        answer=ans,
+        retrieved_chunks_by_id={"0001628280-26-025362#RISK_FACTORS#0020": chunk_text},
+    )
+    assert not res.passed
+    assert any(
+        "april 2024" in e.lower() or "january 2025" in e.lower()
+        for e in res.ungrounded_entities
+    )
+
+
+@pytest.mark.asyncio
+async def test_cloudflare_embedder_returns_l2_normalized_768d_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import math
+
+    import httpx
+
+    from sec_research_copilot.rag.embedder import (
+        CLOUDFLARE_EMBEDDING_MODEL_ID,
+        EMBEDDING_DIMS,
+        CloudflareEmbedder,
+        create_embedder,
+    )
+
+    def fake_handler(request: httpx.Request) -> httpx.Response:
+        assert "@cf/baai/bge-base-en-v1.5" in str(request.url)
+        raw_vec = [float((i % 7) + 1) for i in range(EMBEDDING_DIMS)]
+        return httpx.Response(200, json={"success": True, "result": {"data": [raw_vec]}})
+
+    transport = httpx.MockTransport(fake_handler)
+    real_async_client = httpx.AsyncClient
+
+    def patched_client(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = transport
+        return real_async_client(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
+
+    settings = Settings(
+        _env_file=None,
+        cloudflare_account_id="acct-123",
+        cloudflare_api_token="tok-456",
+    )
+    embedder = create_embedder(settings, for_serving=True)
+    assert isinstance(embedder, CloudflareEmbedder)
+    assert embedder.model_id == CLOUDFLARE_EMBEDDING_MODEL_ID
+
+    vec = await embedder.embed_query("What were TSMC's earthquake losses?")
+    assert len(vec) == EMBEDDING_DIMS
+    norm = math.sqrt(sum(v * v for v in vec))
+    assert abs(norm - 1.0) < 1e-6

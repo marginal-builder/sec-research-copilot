@@ -98,7 +98,12 @@ def check_v3_chunk_boundary_integrity(
                 total += 1
                 raw = str(content_md)
                 body = raw.split("\n", 1)[1].strip() if "\n" in raw else raw.strip()
-                if body and not body[0].islower() and body[-1] in ".!?:\"')":
+                is_table_chunk = (
+                    body.startswith("|") or body.startswith("Section:")
+                ) and body.endswith("|")
+                if is_table_chunk or (
+                    body and not body[0].islower() and body[-1] in ".!?:\"')"
+                ):
                     clean += 1
     return clean, total
 

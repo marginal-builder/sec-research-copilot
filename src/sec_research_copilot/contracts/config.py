@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     cloudflare_account_id: str | None = None
     cloudflare_api_token: str | None = None
+    embedding_provider: str = "auto"
     openrouter_api_key: str | None = None
     openrouter_model: str = "openrouter/free"
     tiingo_api_key: str | None = None

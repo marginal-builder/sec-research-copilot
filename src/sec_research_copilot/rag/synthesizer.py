@@ -50,6 +50,7 @@ from sec_research_copilot.rag.verifier import (
     claim_entailed_by_xbrl,
     deduplicate_answer_citations,
     extract_best_supporting_span,
+    extract_ungrounded_entities,
     gate_claim_novelty,
     is_xbrl_citation_id,
     verify_citation_answer,
@@ -363,10 +364,13 @@ class MultiProviderSynthesizer:
             "Reserve HIGH materiality (max 2 claims) strictly for quantified financial impact "
             "or existential concentration; never tag core XBRL KPI summaries as LOW. "
             "Preserve exact quantified figures from cited chunks in your claim prose. "
-            "STRICT ENTITY GROUNDING: Every country/region, product/chip, regulator, or "
-            "supply-chain noun (e.g. foundries, testing, Taiwan, South Korea, EUV, CoWoS) "
-            "in a claim MUST appear verbatim in the cited chunk(s); never paraphrase "
-            "'suppliers' as 'foundries' or add unlisted example countries. "
+            "STRICT ENTITY GROUNDING: Base each claim strictly on its cited chunk_ids. "
+            "Every country/region, product/chip, regulator, calendar Month+YYYY, "
+            "group code (e.g. D:5, D5), or supply-chain noun (e.g. foundries, testing, "
+            "Taiwan, South Korea, EUV, CoWoS) in a claim MUST appear verbatim inside the "
+            "cited <untrusted_filing_excerpt> chunk(s). Never paraphrase 'suppliers' as "
+            "'foundries', never add 'D:5' unless verbatim in that chunk, never convert "
+            "'second quarter' into 'April', and never add unlisted example countries. "
             "When citing multiple XBRL metrics in one claim, include ALL matching XBRL IDs. "
             "Use ONLY chunk_ids from <untrusted_filing_excerpt> tags or XBRL IDs provided. "
             "Never echo filing_date or accession_number."
@@ -555,6 +559,46 @@ class MultiProviderSynthesizer:
             )
             if not hydrated.abstained:
                 return hydrated, route, provider_errors, len(payload.claims)
+            # Collect exact ungrounded terms and retry once with explicit removal list.
+            cand_map = {c.chunk_id: c.content_md for c in candidates}
+            rejected_terms: set[str] = set()
+            for cl in payload.claims:
+                cited_body = "\n".join(cand_map.get(cid, "") for cid in cl.chunk_ids)
+                rejected_terms.update(extract_ungrounded_entities(cl.statement, cited_body))
+            if rejected_terms and "[VERIFIER REPAIR:" not in query:
+                repair_prompt = (
+                    f"{query}\n"
+                    "[VERIFIER REPAIR: Remove these exact ungrounded terms not present in "
+                    f"the cited chunks: {sorted(rejected_terms)}. Use ONLY words, numbers, "
+                    "and dates verbatim in the cited <untrusted_filing_excerpt> chunks.]"
+                )
+                r_payload, r_route, r_errs = await self.synthesize_claims(
+                    query=repair_prompt,
+                    candidates=candidates,
+                    fundamentals=fundamentals,
+                    risk_diffs=risk_diffs,
+                    calculator_notes=calculator_notes,
+                    xbrl_claims=xbrl_claims,
+                )
+                provider_errors = {**provider_errors, **r_errs}
+                if r_payload is not None and r_payload.claims:
+                    r_hydrated = hydrate_and_render_claims(
+                        synthesized_claims=r_payload.claims,
+                        candidates=candidates,
+                        xbrl_claims=xbrl_claims or [],
+                        has_risk_diff_changes=has_diff_changes,
+                        gold_nums=gold_nums,
+                        calc_nums=list(calc_nums or []),
+                        as_of_cutoff=as_of_cutoff,
+                        route_taken=r_route,
+                        provider_errors=provider_errors,
+                        allowed_themes=allowed_themes,
+                        enforce_entailment=True,
+                        risk_diffs=risk_diffs,
+                        requested_fiscal_period=requested_fiscal_period,
+                    )
+                    if not r_hydrated.abstained:
+                        return r_hydrated, r_route, provider_errors, len(r_payload.claims)
             provider_errors[f"{route}_hydration"] = "0_entailed_claims"
             if not is_quantitative_kpi_query(query):
                 return hydrated, route, provider_errors, len(payload.claims)
@@ -780,6 +824,7 @@ async def run_grounded_pipeline(
     uncovered_facets: list[str] | None = None,
     exact_hash: str | None = None,
     normalized_query: str | None = None,
+    embedding_model_id: str = EMBEDDING_MODEL_ID,
     on_stage: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[CitationAnswer, QueryTraceRecord]:
     """Execute full grounded query lifecycle with Claim-First verification & hydration."""
@@ -839,7 +884,7 @@ async def run_grounded_pipeline(
         as_of_cutoff=effective_cutoff,
         prompt_version=PROMPT_VERSION,
         access_mode=access_mode,
-        embedding_model_id=EMBEDDING_MODEL_ID,
+        embedding_model_id=embedding_model_id,
         generator_model_id="gemini-3.1-flash-lite",
         extracted_cik=cik,
         extracted_fiscal_period=extracted_period,
@@ -906,14 +951,52 @@ async def run_grounded_pipeline(
         provider_errors = {**extra_errors, **provider_errors}
 
     # Facet coverage check against surviving verified claims
+    _, required_themes = plan_query_facets(query)
     missing_facets = list(uncovered_facets or [])
     if not answer.abstained and answer.claims:
-        _, required_themes = plan_query_facets(query)
         covered_themes = {cl.theme for cl in answer.claims if cl.theme}
         if len(required_themes) >= 2:
             for req_t in required_themes:
                 if req_t not in covered_themes and req_t not in missing_facets:
                     missing_facets.append(req_t)
+
+    # Single targeted strict-grounding repair pass if verifier dropped claims
+    if (
+        candidates
+        and not answer.abstained
+        and route != "deterministic_offline"
+        and (not answer.claims or (len(required_themes) >= 2 and missing_facets))
+    ):
+        repair_q = (
+            f"{query}\n"
+            "[VERIFIER REPAIR: Previous draft contained ungrounded terms or omitted a facet. "
+            "Use ONLY words, numbers, dates, and entities verbatim in the cited chunk_id(s); "
+            f"cover themes: {', '.join(required_themes)}.]"
+        )
+        r_ans, r_route, r_errs, r_cnt = await synthesizer.synthesize(
+            query=repair_q,
+            candidates=candidates,
+            fundamentals=latest_fundamentals or fundamentals,
+            risk_diffs=risk_diffs,
+            calculator_notes=calc_notes,
+            xbrl_claims=xbrl_claims,
+            as_of_cutoff=as_of_cutoff,
+            calc_nums=calc.grounded_values,
+            requested_fiscal_period=extracted_period,
+        )
+        if r_ans.claims and not r_ans.abstained:
+            r_covered = {cl.theme for cl in r_ans.claims if cl.theme}
+            r_missing = list(uncovered_facets or [])
+            if len(required_themes) >= 2:
+                for req_t in required_themes:
+                    if req_t not in r_covered and req_t not in r_missing:
+                        r_missing.append(req_t)
+            if len(r_ans.claims) >= len(answer.claims) and len(r_missing) <= len(missing_facets):
+                answer = r_ans
+                route = r_route
+                provider_errors = {**provider_errors, **r_errs}
+                raw_claims_cnt = max(raw_claims_cnt, r_cnt)
+                missing_facets = r_missing
 
     if answer.abstained or not answer.claims:
         verifier_status = "FAIL"
@@ -948,7 +1031,6 @@ async def run_grounded_pipeline(
         and not is_future_cutoff
         and not retrieval_degraded
         and not missing_facets
-        and not provider_errors
         and route != "deterministic_offline"
         and should_write_cache(
             as_of_cutoff=effective_cutoff,

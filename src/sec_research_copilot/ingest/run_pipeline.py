@@ -37,8 +37,9 @@ from sec_research_copilot.ingest.tiingo import fetch_tiingo_eod, parse_tiingo_eo
 from sec_research_copilot.rag.embedder import (
     EMBEDDING_DIMS,
     EMBEDDING_MODEL_ID,
+    Embedder,
     EmbeddingQuotaExhaustedError,
-    GeminiEmbedder,
+    create_embedder,
 )
 from sec_research_copilot.storage import (
     WarehouseRepository,
@@ -95,7 +96,7 @@ async def run_unstructured_backfill(
     filing_html: bytes,
     primary_doc: str,
     bronze: BronzeStore,
-    embedder: GeminiEmbedder | None,
+    embedder: Embedder | None,
     is_fpi: bool = False,
     embedding_paused: bool = False,
 ) -> dict[str, int]:
@@ -197,7 +198,7 @@ async def run_unstructured_backfill(
                 section_code=sec_code,
                 delete_existing=needs_replace,
                 embedded_pairs=embedded_pairs,
-                embedding_model_id=EMBEDDING_MODEL_ID,
+                embedding_model_id=getattr(embedder, "model_id", EMBEDDING_MODEL_ID),
                 embedding_dims=EMBEDDING_DIMS,
                 chunking_version=CHUNKING_VERSION,
             )
@@ -291,8 +292,8 @@ async def run_milestone1_pipeline(
     quota_paused = False
     remaining_sections = 0
     embedder = (
-        GeminiEmbedder(settings.gemini_api_key, min_batch_interval_seconds=1.0)
-        if include_unstructured and settings.gemini_api_key
+        create_embedder(settings, min_batch_interval_seconds=1.0)
+        if include_unstructured
         else None
     )
 
