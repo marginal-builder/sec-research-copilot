@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS gold_supply_chain_edges (
         CHECK (source_cik <> target_cik),
     CONSTRAINT chk_gold_supply_chain_disclosing_cik
         CHECK (disclosing_cik IN (source_cik, target_cik)),
+    CONSTRAINT chk_gold_supply_chain_competes_order
+        CHECK (relation_type <> 'COMPETES_WITH' OR source_cik < target_cik),
     CONSTRAINT uq_gold_supply_chain_edge_merge
         UNIQUE (source_cik, target_cik, relation_type, source_accession)
 );

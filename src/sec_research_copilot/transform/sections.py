@@ -142,6 +142,7 @@ def html_to_markdown(html_text: str) -> str:
 
 _SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
     "10-K": [
+        ("BUSINESS", [re.compile(r"(?im)^#{0,4}\s*item\s+1[\.\:\s\-]+business\b")]),
         ("RISK_FACTORS", [re.compile(r"(?im)^#{0,4}\s*item\s+1a[\.\:\s\-]+risk\s+factors")]),
         (
             "MDA",
@@ -164,6 +165,10 @@ _SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
         ),
     ],
     "20-F": [
+        (
+            "BUSINESS",
+            [re.compile(r"(?im)^#{0,4}\s*item\s+4[\.\:\s\-]+information\s+on\s+the\s+company\b")],
+        ),
         (
             "RISK_FACTORS",
             [
@@ -258,8 +263,18 @@ def _match_edgartools_section(
     canonical_code: str,
 ) -> ExtractedSection | None:
     """Map an edgartools ``Document.sections`` entry to ``RISK_FACTORS`` or ``MDA``."""
-    if canonical_code == "RISK_FACTORS":
+    if canonical_code == "BUSINESS":
         preferred_keys: tuple[str, ...] = (
+            "business",
+            "part_i_item_1",
+            "item_1",
+            "item_4",
+        )
+        title_re = re.compile(
+            r"(?i)(^item\s+1\b.*business|\bbusiness\b|information\s+on\s+the\s+company)"
+        )
+    elif canonical_code == "RISK_FACTORS":
+        preferred_keys = (
             "risk_factors",
             "part_ii_item_1a",
             "part_i_item_1a",
@@ -334,7 +349,7 @@ class EdgarToolsFilingParser:
         out: list[ExtractedSection] = []
         fallback_sections: dict[str, ExtractedSection] | None = None
 
-        for code in ("RISK_FACTORS", "MDA"):
+        for code in ("RISK_FACTORS", "MDA", "BUSINESS"):
             sec = _match_edgartools_section(sections_map, code)
             if sec is not None:
                 out.append(sec.model_copy(update={"parser_version": edgar_ver}))
