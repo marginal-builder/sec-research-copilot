@@ -245,6 +245,10 @@ def render_index_html() -> str:
                   ? "<span class='badge badge-mod'>Uncovered: " +
                     escapeHtml(parsed.uncovered_facets.join(", ")) + "</span>"
                   : "";
+                const missSec = (parsed.missing_sections && parsed.missing_sections.length)
+                  ? "<span class='badge badge-mod'>Missing sections: " +
+                    escapeHtml(parsed.missing_sections.join(", ")) + "</span>"
+                  : "";
                 const groundTitle = "Numeric, entity, Month YYYY, and lexical-span checks " +
                   "(not NLI entailment)";
                 let html = "<div class='audit-strip'>" +
@@ -257,7 +261,7 @@ def render_index_html() -> str:
                   "Grounding Checks: " + escapeHtml(verStatus) + "</span>" +
                   "<span class='audit-chip'>Cache: " + escapeHtml(cacheStatus) + "</span>" +
                   "<span class='audit-chip'>Trace: " + escapeHtml(traceId) + "</span>" +
-                  uncov +
+                  uncov + missSec +
                   "</div>";
                 const claims = parsed.claims || [];
                 if (claims.length > 0 && !parsed.abstained) {

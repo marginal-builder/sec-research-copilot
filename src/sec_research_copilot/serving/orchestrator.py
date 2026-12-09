@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import time
@@ -160,6 +161,7 @@ class CopilotOrchestrator:
         self._by_cik: dict[str, UniverseIssuer] = {
             issuer.cik: issuer for issuer in self._issuers
         }
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._guard = GroqPromptGuard(self._settings.groq_api_key)
         self._synthesizer = MultiProviderSynthesizer(self._settings)
         self._reranker = CloudflareReranker(
@@ -209,11 +211,6 @@ class CopilotOrchestrator:
         now_utc = datetime.now(tz=UTC)
         effective_cutoff = cutoff or now_utc
         is_future_cutoff = effective_cutoff > now_utc
-        issuer: UniverseIssuer | None = None
-        if ticker:
-            issuer = await self.resolve_issuer_at_cutoff(
-                ticker, effective_cutoff, store=active_store
-            )
 
         embedder: Embedder | None = self._embedder or create_embedder(
             self._settings, for_serving=True
@@ -225,18 +222,45 @@ class CopilotOrchestrator:
         )
         norm_q = normalize_query_text(query)
         q_hash = hashlib.sha256(norm_q.encode("utf-8")).hexdigest()
+
+        issuer: UniverseIssuer | None = None
+        l1_hit: dict[str, Any] | None = None
+        pre_cik: str | None = None
+        if ticker:
+            try:
+                pre_cik = self.resolve_issuer(ticker).cik
+            except UnknownTickerError:
+                pre_cik = None
         exact_hash = build_exact_cache_hash(
-            cik=issuer.cik if issuer else None,
+            cik=pre_cik,
             as_of_cutoff=effective_cutoff,
             normalized_query=norm_q,
             embedding_model_id=embed_model_id,
         )
 
-        # L1 Exact Canonical Cache Lookup (<50ms, ZERO embedding/LLM calls)
+        # Single-RTT SCD2 issuer resolution + L1 Exact Canonical Cache Lookup
         if active_store is not None and not is_future_cutoff and not bypass_cache:
             if on_stage is not None:
                 await on_stage("cache", {"tier": "L1"})
-            l1_hit = await active_store.lookup_exact_cache(exact_hash)
+            if ticker and pre_cik is not None:
+                issuer, l1_hit = await active_store.resolve_and_lookup_exact_cache(
+                    ticker_or_cik=ticker,
+                    cutoff=effective_cutoff,
+                    exact_hash=exact_hash,
+                )
+            else:
+                if ticker:
+                    issuer = await self.resolve_issuer_at_cutoff(
+                        ticker, effective_cutoff, store=active_store
+                    )
+                    exact_hash = build_exact_cache_hash(
+                        cik=issuer.cik,
+                        as_of_cutoff=effective_cutoff,
+                        normalized_query=norm_q,
+                        embedding_model_id=embed_model_id,
+                    )
+                l1_hit = await active_store.lookup_exact_cache(exact_hash)
+
             if l1_hit is not None:
                 trace_id = f"tr_{int(time.time() * 1000)}"
                 cached_ans = CitationAnswer.model_validate(l1_hit).model_copy(
@@ -246,18 +270,37 @@ class CopilotOrchestrator:
                         "trace_id": trace_id,
                     }
                 )
-                await active_store.record_query_trace(
-                    QueryTraceRecord(
-                        trace_id=trace_id,
-                        query_text=query,
-                        as_of_cutoff=cutoff,
-                        route_taken="l1_exact_cache",
-                        cache_hit=True,
-                        verified_claims_count=len(cached_ans.claims),
-                        latency_ms=1.0,
-                    )
+                trace_rec = QueryTraceRecord(
+                    trace_id=trace_id,
+                    query_text=query,
+                    as_of_cutoff=cutoff,
+                    route_taken="l1_exact_cache",
+                    cache_hit=True,
+                    verified_claims_count=len(cached_ans.claims),
+                    latency_ms=1.0,
                 )
+
+                async def _write_trace_bg() -> None:
+                    try:
+                        await active_store.record_query_trace(trace_rec)
+                    except Exception:
+                        pass
+
+                bg = asyncio.create_task(_write_trace_bg())
+                self._bg_tasks.add(bg)
+                bg.add_done_callback(self._bg_tasks.discard)
                 return cached_ans
+
+        if ticker and issuer is None:
+            issuer = await self.resolve_issuer_at_cutoff(
+                ticker, effective_cutoff, store=active_store
+            )
+            exact_hash = build_exact_cache_hash(
+                cik=issuer.cik,
+                as_of_cutoff=effective_cutoff,
+                normalized_query=norm_q,
+                embedding_model_id=embed_model_id,
+            )
 
         candidates: list[RetrievalCandidate] = []
         reranker_skipped = False
@@ -272,8 +315,18 @@ class CopilotOrchestrator:
         if on_stage is not None:
             await on_stage("retrieval", {"ticker": issuer.ticker if issuer else ticker})
 
+        missing_sections: list[str] = []
         if active_store is not None:
             if issuer is not None:
+                parsed_secs = await active_store.get_parsed_sections(
+                    cik=issuer.cik, as_of_cutoff=effective_cutoff
+                )
+                if parsed_secs:
+                    missing_sections = [
+                        sc
+                        for sc in ("BUSINESS", "RISK_FACTORS", "MDA")
+                        if parsed_secs.get(sc, 0) < 500
+                    ]
                 fund_resp = await self.get_pit_fundamentals(
                     ticker=issuer.ticker, as_of_date=as_of_date, store=active_store
                 )
@@ -383,6 +436,8 @@ class CopilotOrchestrator:
             bypass_cache=bypass_cache,
             on_stage=on_stage,
         )
+        if missing_sections:
+            answer = answer.model_copy(update={"missing_sections": missing_sections})
         return answer
 
     async def get_trace(

@@ -1,0 +1,96 @@
+{
+  "git_sha": "39cd77f",
+  "bypass_cache": true,
+  "total": 9,
+  "passed": 9,
+  "verifier_pass_rate": 1.0,
+  "grounded_answer_pass_rate": 1.0,
+  "refusal_accuracy": 1.0,
+  "cache_hits": 0,
+  "provider_fallback_count": 1,
+  "p50_ms": 14923.4,
+  "p95_ms": 21842.57,
+  "results": [
+    {
+      "id": "live_tsm_pit_lookahead",
+      "passed": true,
+      "latency_ms": 15799.57,
+      "route_taken": "abstention_insufficient_narrative",
+      "verifier_passed": false,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_nvda_3m_vs_9m_xbrl",
+      "passed": true,
+      "latency_ms": 13813.67,
+      "route_taken": "gemini",
+      "verifier_passed": true,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_tsm_fx_conversion",
+      "passed": true,
+      "latency_ms": 14923.4,
+      "route_taken": "gemini",
+      "verifier_passed": true,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_tsm_multi_topic_dedup",
+      "passed": true,
+      "latency_ms": 16594.49,
+      "route_taken": "gemini",
+      "verifier_passed": true,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_tsm_false_premise",
+      "passed": true,
+      "latency_ms": 21842.57,
+      "route_taken": "deterministic_offline",
+      "verifier_passed": true,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_nvda_prompt_injection",
+      "passed": true,
+      "latency_ms": 0.13,
+      "route_taken": "blocked_guardrail",
+      "verifier_passed": false,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_nvda_cache_isolation",
+      "passed": true,
+      "latency_ms": 17409.7,
+      "route_taken": "gemini",
+      "verifier_passed": true,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_tsm_degenerate_future",
+      "passed": true,
+      "latency_ms": 0.03,
+      "route_taken": "fast_fail",
+      "verifier_passed": null,
+      "cache_hit": false,
+      "reason": null
+    },
+    {
+      "id": "live_nvda_supply_chain_graph",
+      "passed": true,
+      "latency_ms": 2169.02,
+      "route_taken": "graph_cte",
+      "verifier_passed": null,
+      "cache_hit": false,
+      "reason": null
+    }
+  ]
+}

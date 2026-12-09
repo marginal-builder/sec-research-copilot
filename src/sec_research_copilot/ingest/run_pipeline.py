@@ -156,6 +156,15 @@ async def run_unstructured_backfill(
             chunks_by_sec.setdefault(ch.section_code, []).append(ch)
 
         for sec_code, sec_chunks in chunks_by_sec.items():
+            if sec_code == "MDA" and len(sec_chunks) > 150:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "MDA section outlier for %s (%s): %d chunks (>150).",
+                    ticker,
+                    accession_number,
+                    len(sec_chunks),
+                )
             existing_rows = repo.get_existing_chunk_versions(accession_number, sec_code)
             existing_ids = {r[0] for r in existing_rows}
             target_ids = {c.chunk_id for c in sec_chunks}

@@ -428,8 +428,10 @@ class MultiProviderSynthesizer:
         risk_diffs: list[dict[str, Any]] | None = None,
         calculator_notes: str = "",
         xbrl_claims: list[ClaimWithCitation] | None = None,
+        deadline: float | None = None,
     ) -> tuple[ClaimFirstPayload | None, str, dict[str, str]]:
         """Ask the LLM router for compact Claim-First JSON without echoed dates."""
+        eff_deadline = deadline if deadline is not None else (time.monotonic() + 42.0)
         provider_errors: dict[str, str] = {}
         if not candidates and not fundamentals:
             return None, "abstention_no_evidence", provider_errors
@@ -437,7 +439,7 @@ class MultiProviderSynthesizer:
         if evidence_type == QueryEvidenceType.QUALITATIVE_NARRATIVE and not candidates:
             return None, "abstention_insufficient_narrative", provider_errors
 
-        if self._settings.gemini_api_key:
+        if self._settings.gemini_api_key and time.monotonic() < eff_deadline:
             sys_p, usr_p = self._build_prompts(
                 query=query,
                 candidates=candidates,
@@ -453,7 +455,7 @@ class MultiProviderSynthesizer:
             if err:
                 provider_errors["gemini"] = err
 
-        if self._settings.groq_api_key:
+        if self._settings.groq_api_key and time.monotonic() < eff_deadline:
             sys_p, usr_p = self._build_prompts(
                 query=query,
                 candidates=candidates,
@@ -477,7 +479,7 @@ class MultiProviderSynthesizer:
             if err:
                 provider_errors["groq"] = err
 
-        if self._settings.openrouter_api_key:
+        if self._settings.openrouter_api_key and time.monotonic() < eff_deadline:
             sys_p, usr_p = self._build_prompts(
                 query=query,
                 candidates=candidates,
@@ -517,6 +519,7 @@ class MultiProviderSynthesizer:
         requested_fiscal_period: str | None = None,
     ) -> tuple[CitationAnswer, str, dict[str, str], int]:
         """Run Claim-First synthesis + deterministic hydration or offline fallback."""
+        eff_deadline = time.monotonic() + 42.0
         payload, route, provider_errors = await self.synthesize_claims(
             query=query,
             candidates=candidates,
@@ -524,6 +527,7 @@ class MultiProviderSynthesizer:
             risk_diffs=risk_diffs,
             calculator_notes=calculator_notes,
             xbrl_claims=xbrl_claims,
+            deadline=eff_deadline,
         )
         if route == "abstention_insufficient_narrative":
             cutoff_txt = f" as of {as_of_cutoff.date().isoformat()}" if as_of_cutoff else ""
@@ -600,7 +604,11 @@ class MultiProviderSynthesizer:
             for cl in payload.claims:
                 cited_body = "\n".join(cand_map.get(cid, "") for cid in cl.chunk_ids)
                 rejected_terms.update(extract_ungrounded_entities(cl.statement, cited_body))
-            if rejected_terms and "[VERIFIER REPAIR:" not in query:
+            if (
+                rejected_terms
+                and "[VERIFIER REPAIR:" not in query
+                and time.monotonic() < eff_deadline
+            ):
                 repair_prompt = (
                     f"{query}\n"
                     "[VERIFIER REPAIR: Remove these exact ungrounded terms not present in "
@@ -614,6 +622,7 @@ class MultiProviderSynthesizer:
                     risk_diffs=risk_diffs,
                     calculator_notes=calculator_notes,
                     xbrl_claims=xbrl_claims,
+                    deadline=eff_deadline,
                 )
                 provider_errors = {**provider_errors, **r_errs}
                 if r_payload is not None and r_payload.claims:
@@ -1059,6 +1068,7 @@ async def run_grounded_pipeline(
             "retrieval_mode": retrieval_mode,
             "retrieval_degraded": retrieval_degraded,
             "uncovered_facets": missing_facets,
+            "retrieved_chunk_ids": [c.chunk_id for c in candidates],
             "trace_id": trace_id,
         }
     )

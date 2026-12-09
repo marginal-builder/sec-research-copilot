@@ -417,3 +417,49 @@ def test_strip_item3_boilerplate_removes_20f_preamble() -> None:
     assert "Capitalization and Indebtedness" not in cleaned
     assert "We wish to caution readers" not in cleaned
     assert "Our operations are concentrated in Taiwan" in cleaned
+
+
+def test_verifier_catches_polarity_modality_and_entity_number_swap() -> None:
+    chunk = (
+        "In 2023, we introduced Grace for HPC. In 2024, we launched Blackwell "
+        "connecting 36 Grace CPUs and 72 Blackwell GPUs. "
+        "We have not generated revenue under the H200 program to date. "
+        "Future tariffs could increase our manufacturing costs."
+    )
+    cid = "0001045810-26-000021#BUSINESS#0002"
+
+    def _check(stmt: str):
+        ans = CitationAnswer(
+            answer=stmt,
+            claims=[
+                ClaimWithCitation(
+                    statement=stmt,
+                    citations=[
+                        CitationRef(
+                            chunk_id=cid,
+                            accession_number="0001045810-26-000021",
+                            filing_date=date(2026, 2, 26),
+                            quote_span=chunk,
+                        )
+                    ],
+                )
+            ],
+            abstained=False,
+            route_taken="gemini",
+            verifier_passed=True,
+        )
+        return verify_citation_answer(answer=ans, retrieved_chunks_by_id={cid: chunk})
+
+    pol_res = _check("NVIDIA has generated revenue under the H200 program to date.")
+    assert not pol_res.passed and pol_res.polarity_mismatches
+
+    mod_res = _check("Future tariffs caused higher manufacturing costs.")
+    assert not mod_res.passed and mod_res.modality_mismatches
+
+    swap_res = _check("Blackwell launched in 2023.")
+    assert not swap_res.passed and swap_res.binding_mismatches
+
+    ok_res = _check(
+        "In 2024, NVIDIA launched Blackwell connecting 36 Grace CPUs and 72 Blackwell GPUs."
+    )
+    assert ok_res.passed

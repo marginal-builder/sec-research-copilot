@@ -67,6 +67,14 @@ class ResearchStore(Protocol):
     ) -> list[RetrievalCandidate]:
         """Return top FTS filing chunks matching ``tsquery_terms`` up to ``as_of_cutoff``."""
 
+    async def get_parsed_sections(
+        self,
+        *,
+        cik: str,
+        as_of_cutoff: datetime,
+    ) -> dict[str, int]:
+        """Return total character count per ``section_code`` for ``cik`` up to ``as_of_cutoff``."""
+
     async def lookup_semantic_cache(
         self,
         *,
@@ -114,6 +122,15 @@ class ResearchStore(Protocol):
 
     async def lookup_exact_cache(self, exact_hash: str) -> dict[str, Any] | None:
         """L1 exact canonical cache lookup by SHA-256 ``exact_hash``."""
+
+    async def resolve_and_lookup_exact_cache(
+        self,
+        *,
+        ticker_or_cik: str,
+        cutoff: datetime,
+        exact_hash: str,
+    ) -> tuple[UniverseIssuer | None, dict[str, Any] | None]:
+        """Resolve SCD2 issuer at ``cutoff`` and check L1 exact cache in one round trip."""
 
     async def write_exact_cache(
         self,
@@ -319,7 +336,7 @@ class PostgresResearchStore:
             SELECT chunk_id, cik, accession_number, form_type, filing_date, section_code, content_md
             FROM gold_filing_chunks
             WHERE filed_at_utc <= %s {cik_filter} {model_filter}
-            ORDER BY embedding <=> %s::halfvec
+            ORDER BY embedding <=> %s::halfvec, chunk_id ASC
             LIMIT %s
         """
         async with self._pool.connection() as conn:
@@ -349,7 +366,7 @@ class PostgresResearchStore:
             FROM gold_filing_chunks, websearch_to_tsquery('english', %s) q
             WHERE filed_at_utc <= %s {cik_filter}
               AND fts_vector @@ q
-            ORDER BY ts_rank_cd(fts_vector, q) DESC
+            ORDER BY ts_rank_cd(fts_vector, q) DESC, chunk_id ASC
             LIMIT %s
         """
         async with self._pool.connection() as conn:
@@ -357,6 +374,24 @@ class PostgresResearchStore:
                 await cur.execute(sparse_sql, tuple(params))
                 rows = await cur.fetchall()
         return [_row_to_candidate(dict(row)) for row in rows]
+
+    async def get_parsed_sections(
+        self,
+        *,
+        cik: str,
+        as_of_cutoff: datetime,
+    ) -> dict[str, int]:
+        sql = """
+            SELECT section_code, COALESCE(SUM(length(content_md)), 0)::int AS total_chars
+            FROM gold_filing_chunks
+            WHERE cik = %s AND filed_at_utc <= %s
+            GROUP BY section_code
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, (cik.zfill(10), as_of_cutoff))
+                rows = await cur.fetchall()
+        return {str(r["section_code"]): int(r["total_chars"]) for r in rows}
 
     async def lookup_semantic_cache(
         self,
@@ -531,6 +566,55 @@ class PostgresResearchStore:
             return None
         payload = row["response_json"]
         return dict(payload) if isinstance(payload, dict) else json.loads(str(payload))
+
+    async def resolve_and_lookup_exact_cache(
+        self,
+        *,
+        ticker_or_cik: str,
+        cutoff: datetime,
+        exact_hash: str,
+    ) -> tuple[UniverseIssuer | None, dict[str, Any] | None]:
+        key = ticker_or_cik.strip()
+        padded = key.zfill(10)
+        sql = """
+            WITH issuer AS (
+                SELECT cik, ticker, legal_name, security_type, supply_chain_layer,
+                       xbrl_taxonomy, native_currency
+                FROM gold_company_dim
+                WHERE (UPPER(ticker) = UPPER(%s) OR cik = %s)
+                  AND effective_from <= %s::date
+                  AND (effective_to IS NULL OR %s::date < effective_to)
+                ORDER BY effective_from DESC
+                LIMIT 1
+            )
+            SELECT i.cik, i.ticker, i.legal_name, i.security_type,
+                   i.supply_chain_layer, i.xbrl_taxonomy, i.native_currency,
+                   e.response_json
+            FROM issuer i
+            LEFT JOIN ops_exact_cache e
+              ON e.cik = i.cik AND e.exact_hash = %s
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, (key, padded, cutoff, cutoff, exact_hash))
+                row = await cur.fetchone()
+        if row is None:
+            return None, None
+        issuer = UniverseIssuer(
+            cik=str(row["cik"]).strip(),
+            legal_name=str(row["legal_name"]),
+            ticker=str(row["ticker"]),
+            security_type=row["security_type"],
+            supply_chain_layer=str(row["supply_chain_layer"]),
+            forms=[],
+            xbrl_taxonomy=row["xbrl_taxonomy"],
+            native_currency=str(row["native_currency"]),
+        )
+        resp = row.get("response_json")
+        if resp is None:
+            return issuer, None
+        cached = dict(resp) if isinstance(resp, dict) else json.loads(str(resp))
+        return issuer, cached
 
     async def write_exact_cache(
         self,
@@ -846,6 +930,20 @@ class InMemoryResearchStore:
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [cand for _, cand in scored[:limit]]
 
+    async def get_parsed_sections(
+        self,
+        *,
+        cik: str,
+        as_of_cutoff: datetime,
+    ) -> dict[str, int]:
+        norm = cik.zfill(10)
+        totals: dict[str, int] = {}
+        for rec in self.chunks:
+            if rec.filed_at_utc <= as_of_cutoff and rec.candidate.cik.zfill(10) == norm:
+                sc = rec.candidate.section_code
+                totals[sc] = totals.get(sc, 0) + len(rec.candidate.content_md)
+        return totals
+
     async def lookup_semantic_cache(
         self,
         *,
@@ -932,6 +1030,17 @@ class InMemoryResearchStore:
     async def lookup_exact_cache(self, exact_hash: str) -> dict[str, Any] | None:
         hit = self.exact_cache.get(exact_hash)
         return dict(hit) if hit is not None else None
+
+    async def resolve_and_lookup_exact_cache(
+        self,
+        *,
+        ticker_or_cik: str,
+        cutoff: datetime,
+        exact_hash: str,
+    ) -> tuple[UniverseIssuer | None, dict[str, Any] | None]:
+        issuer = await self.resolve_issuer_at_cutoff(ticker_or_cik, cutoff)
+        cached = await self.lookup_exact_cache(exact_hash)
+        return issuer, cached
 
     async def write_exact_cache(
         self,

@@ -1,0 +1,196 @@
+{
+  "git_sha": "39cd77f",
+  "mode": "warm",
+  "trials_per_issuer": 5,
+  "l1_determinism_rate": 0.0,
+  "cold_retrieved_chunk_jaccard": null,
+  "cold_cited_chunk_jaccard": null,
+  "cold_claim_agreement_rate": null,
+  "nvda_cold_pass_rate": null,
+  "entity_hallucination_rate": 0.0,
+  "chunk_boundary_integrity": 1.0,
+  "p50_ms": 21667.26,
+  "p95_ms": 27948.51,
+  "details": [
+    {
+      "ticker": "NVDA",
+      "trial": 1,
+      "latency_ms": 26027.29,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PARTIAL",
+      "claims": 1,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 181.12,
+        "retrieval": 2585.88,
+        "guardrails": 10845.13,
+        "synthesis": 983.45,
+        "verification": 10370.63
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 2,
+      "latency_ms": 25423.95,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PARTIAL",
+      "claims": 1,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 193.42,
+        "retrieval": 1015.83,
+        "guardrails": 10852.32,
+        "synthesis": 981.11,
+        "verification": 11417.7
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 3,
+      "latency_ms": 27948.51,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PARTIAL",
+      "claims": 1,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 171.71,
+        "retrieval": 980.57,
+        "guardrails": 10897.72,
+        "synthesis": 1092.73,
+        "verification": 13649.24
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 4,
+      "latency_ms": 26800.44,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PARTIAL",
+      "claims": 1,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 169.23,
+        "retrieval": 1123.21,
+        "guardrails": 10377.44,
+        "synthesis": 1108.45,
+        "verification": 12949.47
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 5,
+      "latency_ms": 23104.66,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PARTIAL",
+      "claims": 1,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 174.7,
+        "retrieval": 1119.68,
+        "guardrails": 10004.37,
+        "synthesis": 973.03,
+        "verification": 9775.27
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 1,
+      "latency_ms": 21667.26,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 186.44,
+        "retrieval": 964.96,
+        "guardrails": 10409.94,
+        "synthesis": 1068.71,
+        "verification": 7950.87
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 2,
+      "latency_ms": 19556.11,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 179.41,
+        "retrieval": 1020.57,
+        "guardrails": 10760.76,
+        "synthesis": 973.5,
+        "verification": 5518.37
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 3,
+      "latency_ms": 18121.03,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 220.01,
+        "retrieval": 1121.82,
+        "guardrails": 10907.76,
+        "synthesis": 1033.79,
+        "verification": 3754.21
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 4,
+      "latency_ms": 17439.08,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 171.28,
+        "retrieval": 1123.28,
+        "guardrails": 10946.1,
+        "synthesis": 1160.58,
+        "verification": 3024.95
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 5,
+      "latency_ms": 21031.28,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "abstention_reason": null,
+      "provider_errors": {},
+      "stage_ms": {
+        "cache": 163.29,
+        "retrieval": 1024.37,
+        "guardrails": 10526.51,
+        "synthesis": 1050.3,
+        "verification": 7190.54
+      }
+    }
+  ]
+}

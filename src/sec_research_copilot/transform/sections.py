@@ -169,7 +169,11 @@ _SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
     "20-F": [
         (
             "BUSINESS",
-            [re.compile(r"(?im)^#{0,4}\s*item\s+4[\.\:\s\-]+information\s+on\s+the\s+company\b")],
+            [
+                re.compile(r"(?im)^#{0,4}\s*item\s+4[\.\:\s\-]+information\s+on\s+the\s+company\b"),
+                re.compile(r"(?im)^#{0,4}\s*\*{0,2}our\s+business\*{0,2}\s*$"),
+                re.compile(r"(?im)^#{0,4}\s*\*{0,2}our\s+holistic\s+approach\s+to\s+lithography\*{0,2}\s*$"),
+            ],
         ),
         (
             "RISK_FACTORS",
@@ -179,7 +183,7 @@ _SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
                     r"(?ims)^#{0,4}\s*item\s+3[\.\:\s\-]+key\s+information.{0,2000}?"
                     r"^(?:#{0,4}\s*)?(?:d\.?\s+)?risk\s+factors\b"
                 ),
-                re.compile(r"(?im)^#{0,4}\s*risk\s+factors\s*$"),
+                re.compile(r"(?im)^#{0,4}\s*\*{0,2}risk\s+factors\*{0,2}\s*$"),
             ],
         ),
         (
@@ -187,15 +191,32 @@ _SECTION_PATTERNS: dict[str, list[tuple[str, list[re.Pattern[str]]]]] = {
             [
                 re.compile(r"(?im)^#{0,4}\s*item\s+5[\.\:\s\-]+operating\s+and\s+financial"),
                 re.compile(
-                    r"(?im)^#{0,4}\s*financial\s+performance"
-                    r"(?:\s*[–\-]\s*performance\s+kpis)?\s*$"
+                    r"(?im)^#{0,4}\s*\*{0,2}financial\s+performance"
+                    r"(?:\s*[–\-]\s*performance\s+kpis)?\*{0,2}\s*$"
                 ),
+                re.compile(r"(?im)^#{0,4}\s*\*{0,2}message\s+from\s+our\s+cfo\*{0,2}\s*$"),
             ],
         ),
     ],
 }
 
 _NEXT_ITEM_RE = re.compile(r"(?im)^#{0,4}\s*item\s+\d+[a-z]?(\.[a-z])?[\.\:\s\-]+")
+_INTEGRATED_20F_STOP_RE: dict[str, re.Pattern[str]] = {
+    "BUSINESS": re.compile(
+        r"(?im)^#{0,4}\s*\*{0,2}(?:item\s+5\b|financial\s+performance|risk\s+and\s+security|"
+        r"2\.\s*corporate\s+governance)\*{0,2}\s*$"
+    ),
+    "MDA": re.compile(
+        r"(?im)^#{0,4}\s*\*{0,2}(?:item\s+3\.?d?\b|risk\s+and\s+security|"
+        r"understanding\s+asml.{0,10}s\s+risk|risk\s+factors|2\.\s*corporate\s+governance|"
+        r"3\.\s*sustainability|4\.\s*financial\s+statements)\*{0,2}\s*$"
+    ),
+    "RISK_FACTORS": re.compile(
+        r"(?im)^#{0,4}\s*\*{0,2}(?:item\s+4\b|2\.\s*corporate\s+governance|"
+        r"corporate\s+governance\s+at\s+a\s+glance|supervisory\s+board\s+report|"
+        r"3\.\s*sustainability|4\.\s*financial\s+statements)\*{0,2}\s*$"
+    ),
+}
 _MAX_SECTION_CHARS = 250_000
 
 
@@ -215,13 +236,26 @@ def extract_sections_from_markdown(markdown_text: str, form_type: str) -> list[E
                     markdown_text[start:nl_idx] if nl_idx != -1 else markdown_text[start:]
                 ).strip()
                 rest = markdown_text[match.end() :]
+                stop_re = _INTEGRATED_20F_STOP_RE.get(section_code) if base_form == "20-F" else None
                 next_match = _NEXT_ITEM_RE.search(rest)
-                end = match.end() + next_match.start() if next_match else len(markdown_text)
+                stop_match = stop_re.search(rest) if stop_re is not None else None
+                candidates_end: list[int] = []
+                if next_match is not None:
+                    candidates_end.append(match.end() + next_match.start())
+                if stop_match is not None:
+                    candidates_end.append(match.end() + stop_match.start())
+                end = min(candidates_end) if candidates_end else len(markdown_text)
                 end = min(end, start + _MAX_SECTION_CHARS)
                 content = markdown_text[start:end].strip()
                 body_without_heading = content[len(heading_line) :].strip()
-                # Skip short Table-of-Contents stubs (e.g. "Item 1A. Risk Factors ... 14")
-                if next_match is not None and len(body_without_heading) < 60:
+                # Skip short Table-of-Contents or "Not applicable" stubs
+                has_boundary = next_match is not None or stop_match is not None
+                if has_boundary and len(body_without_heading) < 60:
+                    continue
+                if (
+                    len(body_without_heading) < 500
+                    and "not applicable" in body_without_heading.lower()
+                ):
                     continue
                 if len(body_without_heading) < 25:
                     continue
@@ -294,17 +328,27 @@ def _clean_edgartools_markdown(md_text: str) -> str:
 def _match_edgartools_section(
     sections_map: dict[str, object],
     canonical_code: str,
+    base_form: str = "10-K",
 ) -> ExtractedSection | None:
     """Map an edgartools ``Document.sections`` entry to canonical section codes."""
-    if canonical_code == "BUSINESS":
-        preferred_keys: tuple[str, ...] = (
+    if base_form == "20-F":
+        if canonical_code == "BUSINESS":
+            preferred_keys: tuple[str, ...] = ("part_i_item_4", "item_4", "business")
+            title_re = re.compile(r"(?i)(^item\s+4\b|information\s+on\s+the\s+company)")
+        elif canonical_code == "RISK_FACTORS":
+            preferred_keys = ("item_3d", "item_3_d", "part_i_item_3", "item_3", "risk_factors")
+            title_re = re.compile(r"(?i)\brisk\s+factors\b")
+        else:
+            preferred_keys = ("part_i_item_5", "item_5", "mda")
+            title_re = re.compile(r"(?i)(^item\s+5\b|operating\s+and\s+financial\s+review)")
+    elif canonical_code == "BUSINESS":
+        preferred_keys = (
             "business",
             "part_i_item_1",
             "item_1",
-            "item_4",
         )
         title_re = re.compile(
-            r"(?i)(^item\s+1\b.*business|\bbusiness\b|information\s+on\s+the\s+company)"
+            r"(?i)(^item\s+1\b.*business|\bbusiness\b)"
         )
     elif canonical_code == "RISK_FACTORS":
         preferred_keys = (
@@ -312,8 +356,6 @@ def _match_edgartools_section(
             "part_ii_item_1a",
             "part_i_item_1a",
             "item_1a",
-            "item_3d",
-            "item_3_d",
         )
         title_re = re.compile(r"(?i)\brisk\s+factors\b")
     else:
@@ -322,10 +364,9 @@ def _match_edgartools_section(
             "part_i_item_2",
             "item_2",
             "item_7",
-            "item_5",
         )
         title_re = re.compile(
-            r"(?i)(management.{0,5}s\s+discussion|operating\s+and\s+financial\s+review)"
+            r"(?i)(management.{0,5}s\s+discussion)"
         )
 
     matched_obj: object | None = None
@@ -351,6 +392,8 @@ def _match_edgartools_section(
         raw_md = str(txt_fn()) if callable(txt_fn) else ""
     content = _clean_edgartools_markdown(raw_md)
     if len(content) < 60:
+        return None
+    if len(content) < 500 and "not applicable" in content.lower():
         return None
     heading = str(getattr(matched_obj, "title", "") or canonical_code).strip()
     return ExtractedSection(
@@ -383,7 +426,7 @@ class EdgarToolsFilingParser:
         fallback_sections: dict[str, ExtractedSection] | None = None
 
         for code in ("RISK_FACTORS", "MDA", "BUSINESS"):
-            sec = _match_edgartools_section(sections_map, code)
+            sec = _match_edgartools_section(sections_map, code, base_form=base_form)
             if sec is not None:
                 out.append(sec.model_copy(update={"parser_version": edgar_ver}))
                 continue

@@ -225,29 +225,29 @@ def deduplicate_vintage_chunks(
     max_similarity: float = 0.55,
     prefer_latest_filing: bool = True,
 ) -> list[RetrievalCandidate]:
-    """Keep latest-vintage chunks and drop near-duplicate or overlapping boilerplate."""
+    """Keep latest-vintage chunks per section and drop near-duplicate boilerplate."""
     ordered = sorted(
         candidates,
         key=lambda c: (
             c.filing_date if prefer_latest_filing else date.min,
             c.rerank_score if c.rerank_score is not None else c.rrf_score,
+            c.chunk_id,
         ),
         reverse=True,
     )
     kept: list[RetrievalCandidate] = []
-    kept_bodies: list[str] = []
-    kept_sents: list[set[str]] = []
+    kept_by_sec: dict[str, list[tuple[str, set[str]]]] = {}
     for cand in ordered:
         body = _strip_chunk_header(cand.content_md)
         sents = _long_sentences(body)
-        is_dup = any(_token_jaccard(body, kb) >= max_similarity for kb in kept_bodies)
+        sec_items = kept_by_sec.setdefault(cand.section_code, [])
+        is_dup = any(_token_jaccard(body, kb) >= max_similarity for kb, _ in sec_items)
         if not is_dup and sents:
-            is_dup = any(bool(sents & ks) for ks in kept_sents)
+            is_dup = any(bool(sents & ks) for _, ks in sec_items if ks)
         if is_dup:
             continue
         kept.append(cand)
-        kept_bodies.append(body)
-        kept_sents.append(sents)
+        sec_items.append((body, sents))
     return kept
 
 
@@ -269,7 +269,7 @@ def reciprocal_rank_fusion(
         for cid in list(scores.keys()):
             if section_by_id.get(cid) == prefer_section:
                 scores[cid] += 0.015
-    return sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
 
 
 class CloudflareReranker:
@@ -280,7 +280,7 @@ class CloudflareReranker:
         account_id: str | None,
         api_token: str | None,
         *,
-        timeout_seconds: float = 2.0,
+        timeout_seconds: float = 6.0,
         cooldown_seconds: float = 60.0,
     ) -> None:
         self._account_id = account_id

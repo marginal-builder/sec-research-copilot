@@ -143,6 +143,8 @@ class CitationAnswer(BaseModel):
     retrieval_mode: Literal["hybrid", "degraded_lexical", "none"] = "hybrid"
     retrieval_degraded: bool = False
     uncovered_facets: list[str] = Field(default_factory=list)
+    missing_sections: list[str] = Field(default_factory=list)
+    retrieved_chunk_ids: list[str] = Field(default_factory=list)
     trace_id: str | None = None
     compliance_notice: str = "Research only, not investment advice."
 

@@ -73,6 +73,9 @@ class VerificationResult(BaseModel):
     unentailed_xbrl_claims: list[str] = []
     ungrounded_entities: list[str] = []
     unentailed_prose_claims: list[str] = []
+    polarity_mismatches: list[str] = []
+    modality_mismatches: list[str] = []
+    binding_mismatches: list[str] = []
 
 
 _ENTITY_CANONICAL_GROUPS: tuple[tuple[str, ...], ...] = (
@@ -361,6 +364,138 @@ def numbers_match(
     return False
 
 
+_NEGATION_CUE_RE = re.compile(
+    r"\b(?:not|no|never|unable\s+to|cannot|can't|won't|didn't|doesn't|isn't|aren't|"
+    r"wasn't|weren't|without|neither|nor|less\s+than|failed\s+to|no\s+longer)\b",
+    re.IGNORECASE,
+)
+_COMPARATIVE_FLIP_PAIRS: tuple[tuple[str, str], ...] = (
+    ("less than", "over"),
+    ("less than", "more than"),
+    ("fewer than", "more than"),
+)
+_MODAL_HEDGE_RE = re.compile(
+    r"\b(?:may|could|might|would|potential|potentially|if|uncertain|no\s+assurance|"
+    r"risk\s+of|subject\s+to|expect(?:s|ed)?)\b",
+    re.IGNORECASE,
+)
+_REALIZED_FACT_RE = re.compile(
+    r"\b(?:caused|resulted\s+in|led\s+to|forced|shut\s+down|halted|halting|"
+    r"eliminated|was\s+terminated|imposed|became\s+significantly\s+more\s+costly|"
+    r"failed\s+to\s+obtain|had\s+a\s+material\s+adverse\s+effect|"
+    r"reduced\s+\w+\s+profitability|increased\s+its\s+u\.?s\.?\s+manufacturing\s+costs)\b",
+    re.IGNORECASE,
+)
+_PROPER_ENTITY_TOKEN_RE = re.compile(
+    r"\b(?:[A-Z][A-Za-z0-9&/\-]{2,}(?:\s+[A-Z][A-Za-z0-9&/\-]{2,})?|[A-Z]{2,}\d*)\b"
+)
+_NON_ENTITY_PROPER_WORDS = frozenset({
+    "The", "In", "On", "At", "For", "By", "With", "From", "And", "But", "Or",
+    "However", "Following", "Although", "While", "As", "Risk", "Risks", "Item",
+    "Form", "Part", "Section", "Year", "Fiscal", "Quarter", "Including",
+})
+_NUMERIC_TOKEN_RE = re.compile(
+    r"(?:\b(?:19|20)\d{2}\b|\b\d+(?:,\d{3})*(?:\.\d+)?%?)"
+)
+
+
+def detect_polarity_mismatch(statement: str, supporting_span: str) -> bool:
+    """Return True when ``statement`` flips negation parity or comparative direction."""
+    s_low = statement.lower()
+    p_low = supporting_span.lower()
+    for a, b in _COMPARATIVE_FLIP_PAIRS:
+        if (a in s_low and b in p_low) or (b in s_low and a in p_low):
+            return True
+    s_neg = len(_NEGATION_CUE_RE.findall(s_low))
+    p_neg = len(_NEGATION_CUE_RE.findall(p_low))
+    if s_neg % 2 == 1 and p_neg % 2 == 0:
+        return True
+    # Span has factual negation while claim states an affirmative without risk-framing
+    is_risk_summary = bool(
+        re.search(r"\b(?:faces?\s+risks?|risks?\s+(?:from|of|in|due)|challenges?)\b", s_low)
+    )
+    if p_neg % 2 == 1 and s_neg % 2 == 0 and not is_risk_summary:
+        # Ignore subordinate conditional "if ... unable to" / "no assurance" in risk spans
+        p_cleaned = re.sub(r"\bno\s+assurance\b|\bif\s+[^,;.]{0,40}\bunable\s+to\b", "", p_low)
+        if len(_NEGATION_CUE_RE.findall(p_cleaned)) % 2 == 1:
+            return True
+    return False
+
+
+def detect_modality_mismatch(statement: str, supporting_span: str) -> bool:
+    """Return True when a hedged risk span is promoted into an unhedged realized fact."""
+    if _MODAL_HEDGE_RE.search(statement):
+        return False
+    realized = _REALIZED_FACT_RE.findall(statement)
+    if not realized:
+        return False
+    span_hedged = bool(_MODAL_HEDGE_RE.search(supporting_span))
+    span_low = supporting_span.lower()
+    unmatched_realized = any(r.lower() not in span_low for r in realized)
+    return span_hedged and unmatched_realized
+
+
+def detect_entity_number_misbinding(statement: str, cited_text: str) -> bool:
+    """Return True when a claimed number/year is not bound to the claimed entity locally."""
+    body = cited_text.strip()
+    if body.startswith("[") and "\n" in body:
+        body = body.split("\n", 1)[1].strip()
+    body = repair_soft_line_wraps(body)
+    cited_sents = split_sec_sentences(body, min_len=15) or [body]
+    cited_clauses = [
+        cl.strip()
+        for sent in cited_sents
+        for cl in re.split(r"[;,]|\b(?:and|while|whereas|rather than)\b", sent)
+        if len(cl.strip()) >= 8
+    ] or cited_sents
+    cited_low = body.lower()
+
+    for stmt_clause in re.split(r"[;,]|\b(?:and|while|whereas|rather than)\b", statement):
+        nums = [m.group(0) for m in _NUMERIC_TOKEN_RE.finditer(stmt_clause)]
+        if not nums:
+            continue
+        raw_ents = [
+            m.group(0).strip()
+            for m in _PROPER_ENTITY_TOKEN_RE.finditer(stmt_clause)
+            if m.group(0).strip() not in _NON_ENTITY_PROPER_WORDS
+            and len(m.group(0).strip()) >= 3
+        ]
+        ents = [
+            e
+            for e in raw_ents
+            if e.lower() in cited_low
+            and not re.search(rf"\b{re.escape(e)}[’']s\b", stmt_clause)
+        ]
+        if not ents:
+            continue
+        for num in nums:
+            num_norm = num.replace(",", "")
+            num_pat = re.compile(
+                rf"(?<![0-9]){re.escape(num_norm)}(?![0-9])"
+            )
+            matching_sents = [
+                cs for cs in cited_sents if num_pat.search(cs.replace(",", ""))
+            ]
+            if not matching_sents:
+                continue
+            matching_clauses = [
+                cl for cl in cited_clauses if num_pat.search(cl.replace(",", ""))
+            ]
+            # Check sentence-level co-occurrence first; use clause-level only if multiple
+            # conflicting entities appear in the same cited sentence.
+            if not any(
+                e.lower() in cs.lower() for cs in matching_sents for e in ents
+            ):
+                return True
+            if (
+                len(ents) >= 2
+                and matching_clauses
+                and not any(e.lower() in cl.lower() for cl in matching_clauses for e in ents)
+            ):
+                return True
+    return False
+
+
 def verify_citation_answer(
     *,
     answer: CitationAnswer,
@@ -381,6 +516,9 @@ def verify_citation_answer(
     unentailed_xbrl: list[str] = []
     ungrounded_entities: list[str] = []
     unentailed_prose: list[str] = []
+    polarity_mismatches: list[str] = []
+    modality_mismatches: list[str] = []
+    binding_mismatches: list[str] = []
     xbrl_metrics_in_pool = {
         cid.split("#XBRL#", 1)[1]: cid
         for cid in retrieved_chunks_by_id
@@ -393,6 +531,8 @@ def verify_citation_answer(
         xbrl_entailed = False
         cited_xbrl_metrics: set[str] = set()
         cited_texts: list[str] = []
+        best_span = ""
+        best_span_score = -1.0
         for cit in claim.citations:
             if cit.chunk_id not in retrieved_chunks_by_id:
                 invalid_cids.append(cit.chunk_id)
@@ -413,7 +553,13 @@ def verify_citation_answer(
                     unentailed_xbrl.append(claim.statement)
             else:
                 has_prose_cit = True
-                if extract_best_supporting_span(claim.statement, chunk_body)[2]:
+                sp_text, sp_score, sp_ok = extract_best_supporting_span(
+                    claim.statement, chunk_body
+                )
+                if sp_score > best_span_score:
+                    best_span_score = sp_score
+                    best_span = sp_text
+                if sp_ok:
                     prose_entailed = True
 
         if claim.citations and has_prose_cit and not prose_entailed:
@@ -421,9 +567,16 @@ def verify_citation_answer(
         if claim.citations and not has_prose_cit and not xbrl_entailed:
             unentailed_xbrl.append(claim.statement)
         if cited_texts and has_prose_cit:
+            joined_cited = "\n".join(cited_texts)
             ungrounded_entities.extend(
-                extract_ungrounded_entities(claim.statement, "\n".join(cited_texts))
+                extract_ungrounded_entities(claim.statement, joined_cited)
             )
+            if best_span and detect_polarity_mismatch(claim.statement, best_span):
+                polarity_mismatches.append(claim.statement)
+            if best_span and detect_modality_mismatch(claim.statement, best_span):
+                modality_mismatches.append(claim.statement)
+            if detect_entity_number_misbinding(claim.statement, joined_cited):
+                binding_mismatches.append(claim.statement)
 
         # If a claim cites XBRL and names multiple XBRL metrics with numbers, require all of them.
         if cited_xbrl_metrics and not has_prose_cit:
@@ -459,10 +612,16 @@ def verify_citation_answer(
             and not unentailed_xbrl
             and not ungrounded_entities
             and not unentailed_prose
+            and not polarity_mismatches
+            and not modality_mismatches
+            and not binding_mismatches
         ),
         invalid_chunk_ids=invalid_cids,
         ungrounded_numbers=ungrounded,
         unentailed_xbrl_claims=unentailed_xbrl,
         ungrounded_entities=ungrounded_entities,
         unentailed_prose_claims=unentailed_prose,
+        polarity_mismatches=polarity_mismatches,
+        modality_mismatches=modality_mismatches,
+        binding_mismatches=binding_mismatches,
     )

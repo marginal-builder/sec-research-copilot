@@ -30,8 +30,10 @@ class ConsistencyReport(BaseModel):
     mode: str = "warm"
     trials_per_issuer: int
     l1_determinism_rate: float
-    cold_chunk_jaccard: float | None = None
+    cold_retrieved_chunk_jaccard: float | None = None
+    cold_cited_chunk_jaccard: float | None = None
     cold_claim_agreement_rate: float | None = None
+    nvda_cold_pass_rate: float | None = None
     entity_hallucination_rate: float
     chunk_boundary_integrity: float
     p50_ms: float
@@ -73,9 +75,12 @@ async def run_consistency_benchmark(
     latencies: list[float] = []
     l1_hits = 0
     l1_expected = 0
-    cold_jaccards: list[float] = []
+    cold_retrieved_jaccards: list[float] = []
+    cold_cited_jaccards: list[float] = []
     cold_agreements = 0
     cold_pairs = 0
+    nvda_cold_total = 0
+    nvda_cold_passes = 0
     total_claims = 0
     hallucinated_claims = 0
     details: list[dict[str, Any]] = []
@@ -86,7 +91,8 @@ async def run_consistency_benchmark(
         query = "What were the key supply-chain and geopolitical risks?"
         for ticker in ("NVDA", "TSM"):
             baseline_answer: str | None = None
-            baseline_chunks: set[str] | None = None
+            baseline_retrieved: set[str] | None = None
+            baseline_cited: set[str] | None = None
             for t_idx in range(trials):
                 stage_ms: dict[str, float] = {}
                 last_ts = time.perf_counter()
@@ -111,12 +117,18 @@ async def run_consistency_benchmark(
                 )
                 elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
                 latencies.append(elapsed)
+                retrieved_ids = set(ans.retrieved_chunk_ids)
                 cited_ids = {
                     c.chunk_id for cl in ans.claims for c in cl.citations
                 }
+                if bypass_cache and ticker == "NVDA":
+                    nvda_cold_total += 1
+                    if ans.verifier_status == "PASS":
+                        nvda_cold_passes += 1
                 if t_idx == 0:
                     baseline_answer = ans.answer
-                    baseline_chunks = cited_ids
+                    baseline_retrieved = retrieved_ids
+                    baseline_cited = cited_ids
                 else:
                     l1_expected += 1
                     if ans.cache_tier == "L1_HIT" and ans.answer == baseline_answer:
@@ -125,11 +137,16 @@ async def run_consistency_benchmark(
                         cold_pairs += 1
                         if ans.answer == baseline_answer:
                             cold_agreements += 1
-                        if baseline_chunks is not None and (baseline_chunks | cited_ids):
-                            jacc = len(baseline_chunks & cited_ids) / len(
-                                baseline_chunks | cited_ids
+                        if baseline_retrieved is not None and (baseline_retrieved | retrieved_ids):
+                            r_jacc = len(baseline_retrieved & retrieved_ids) / len(
+                                baseline_retrieved | retrieved_ids
                             )
-                            cold_jaccards.append(jacc)
+                            cold_retrieved_jaccards.append(r_jacc)
+                        if baseline_cited is not None and (baseline_cited | cited_ids):
+                            c_jacc = len(baseline_cited & cited_ids) / len(
+                                baseline_cited | cited_ids
+                            )
+                            cold_cited_jaccards.append(c_jacc)
 
                 for cl in ans.claims:
                     total_claims += 1
@@ -146,10 +163,14 @@ async def run_consistency_benchmark(
                         "route_taken": ans.route_taken,
                         "verifier_status": ans.verifier_status,
                         "claims": len(ans.claims),
+                        "abstention_reason": ans.abstention_reason,
+                        "provider_errors": ans.provider_errors,
                         "stage_ms": stage_ms,
                     }
                 )
     finally:
+        if orch._bg_tasks:
+            await asyncio.gather(*list(orch._bg_tasks), return_exceptions=True)
         await pool.close()
 
     sorted_lat = sorted(latencies)
@@ -158,11 +179,21 @@ async def run_consistency_benchmark(
         mode="cold" if bypass_cache else "warm",
         trials_per_issuer=trials,
         l1_determinism_rate=round(l1_hits / l1_expected, 4) if l1_expected else 1.0,
-        cold_chunk_jaccard=(
-            round(sum(cold_jaccards) / len(cold_jaccards), 4) if cold_jaccards else None
+        cold_retrieved_chunk_jaccard=(
+            round(sum(cold_retrieved_jaccards) / len(cold_retrieved_jaccards), 4)
+            if cold_retrieved_jaccards
+            else None
+        ),
+        cold_cited_chunk_jaccard=(
+            round(sum(cold_cited_jaccards) / len(cold_cited_jaccards), 4)
+            if cold_cited_jaccards
+            else None
         ),
         cold_claim_agreement_rate=(
             round(cold_agreements / cold_pairs, 4) if cold_pairs else None
+        ),
+        nvda_cold_pass_rate=(
+            round(nvda_cold_passes / nvda_cold_total, 4) if nvda_cold_total else None
         ),
         entity_hallucination_rate=(
             round(hallucinated_claims / total_claims, 4) if total_claims else 0.0

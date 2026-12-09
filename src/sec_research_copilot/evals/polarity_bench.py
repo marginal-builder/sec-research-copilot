@@ -144,7 +144,7 @@ def run_polarity_baseline(
     }
     out_dir = Path("evals/results")
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"polarity_baseline_{sha}.json"
+    out_path = out_dir / f"polarity_post_{sha}.json"
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return {"artifact": str(out_path), **report}
 
