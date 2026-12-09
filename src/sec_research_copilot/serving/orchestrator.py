@@ -124,6 +124,16 @@ class InvalidQueryError(ValueError):
     """Raised when query text is degenerate or ``as_of_date`` is in the future."""
 
 
+def _parse_as_of_cutoff(as_of_date: str | None) -> datetime | None:
+    """Parse ``as_of_date`` into a UTC cutoff or raise ``InvalidQueryError``."""
+    try:
+        return normalize_as_of_cutoff(as_of_date)
+    except ValueError as exc:
+        raise InvalidQueryError(
+            f"Invalid as_of_date '{as_of_date}': expected YYYY-MM-DD."
+        ) from exc
+
+
 def validate_query_inputs(query: str, as_of_date: str | None) -> datetime | None:
     """Fast-fail validation for degenerate queries and future ``as_of_date`` cutoffs."""
     alnum_count = len(re.findall(r"[A-Za-z0-9]", query or ""))
@@ -131,7 +141,7 @@ def validate_query_inputs(query: str, as_of_date: str | None) -> datetime | None
         raise InvalidQueryError(
             "Query must contain at least 3 alphanumeric characters."
         )
-    cutoff = normalize_as_of_cutoff(as_of_date)
+    cutoff = _parse_as_of_cutoff(as_of_date)
     if cutoff is not None:
         today_end = datetime.now(tz=UTC).replace(hour=23, minute=59, second=59, microsecond=999999)
         if cutoff > today_end:
@@ -459,7 +469,7 @@ class CopilotOrchestrator:
     ) -> dict[str, object]:
         """Return derived adjusted-return shock flags (zero raw OHLCV redistribution)."""
         active_store = store or self._store
-        cutoff = normalize_as_of_cutoff(as_of_date)
+        cutoff = _parse_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
         issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
         shocks: list[dict[str, object]] = []
@@ -495,7 +505,7 @@ class CopilotOrchestrator:
     ) -> dict[str, object]:
         """Return point-in-time fundamentals from Gold Postgres when configured."""
         active_store = store or self._store
-        cutoff = normalize_as_of_cutoff(as_of_date)
+        cutoff = _parse_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
         issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
 
@@ -524,7 +534,7 @@ class CopilotOrchestrator:
     ) -> RiskDiffReport:
         """Return PIT-filtered Risk Diff from ``gold_risk_diffs`` via ``ResearchStore``."""
         active_store = store or self._store
-        cutoff = normalize_as_of_cutoff(as_of_date)
+        cutoff = _parse_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
         issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
         if active_store is not None:

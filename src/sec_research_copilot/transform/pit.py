@@ -63,9 +63,18 @@ def resolve_pit_fundamentals(
     for fact in filtered:
         key = (fact.cik, fact.canonical_kpi, fact.period_start_date, fact.period_end_date)
         current = best_by_partition.get(key)
-        if current is None or (fact.filed_at_utc, fact.accession_number) > (
+        if current is None or (
+            fact.filed_at_utc,
+            fact.accession_number,
+            fact.form_type,
+            fact.source_concept,
+            fact.native_value,
+        ) > (
             current.filed_at_utc,
             current.accession_number,
+            current.form_type,
+            current.source_concept,
+            current.native_value,
         ):
             best_by_partition[key] = fact
 

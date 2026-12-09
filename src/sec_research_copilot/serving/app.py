@@ -255,7 +255,12 @@ def create_app(
                 err_json = json.dumps({"detail": str(exc)})
                 yield f"event: error\ndata: {err_json}\n\n"
             except Exception as exc:
-                err_json = json.dumps({"detail": f"Internal stream error: {type(exc).__name__}"})
+                exc_name = type(exc).__name__
+                if exc_name == "PoolTimeout":
+                    detail = "Database connection timed out. Please try again shortly."
+                else:
+                    detail = f"Internal stream error: {exc_name}"
+                err_json = json.dumps({"detail": detail})
                 yield f"event: error\ndata: {err_json}\n\n"
             yield "event: done\ndata: {}\n\n"
 

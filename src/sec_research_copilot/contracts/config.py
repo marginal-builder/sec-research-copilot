@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REDACTED_HEADER_NAMES = frozenset({"x-tiingo-token", "authorization", "x-api-key", "cookie"})
 _TOKEN_LOG_PATTERN = re.compile(
-    r"(?i)(x-tiingo-token|authorization|x-api-key)\s*[:=]\s*['\"]?[^\s,;'\"]+['\"]?"
+    r"(?i)(x-tiingo-token|authorization|x-api-key)\s*[:=]\s*(?:'[^']*'|\"[^\"]*\"|[^\s,;]+)"
 )
 
 
