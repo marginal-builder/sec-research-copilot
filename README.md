@@ -1,6 +1,6 @@
 # SEC & Earnings Research Copilot
 
-Point-in-time financial intelligence platform for 15 semiconductor and hyperscaler supply-chain issuers, engineered within a strict `$0.00` no-credit-card budget and an 8 GB MacBook Air M1 hardware ceiling.
+Point-in-time financial intelligence platform for 15 semiconductor and hyperscaler supply-chain issuers.
 
 ## Local Setup & Verification
 
