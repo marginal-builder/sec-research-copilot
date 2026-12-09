@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
+import time
 from datetime import date, datetime
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.contracts.models import normalize_as_of_cutoff
@@ -16,6 +18,8 @@ from sec_research_copilot.rag.guardrails import GroqPromptGuard
 from sec_research_copilot.rag.retrieval import RetrievalCandidate
 from sec_research_copilot.rag.synthesizer import MultiProviderSynthesizer, run_grounded_pipeline
 from sec_research_copilot.rag.verifier import extract_best_supporting_span
+from sec_research_copilot.serving.orchestrator import CopilotOrchestrator, InvalidQueryError
+from sec_research_copilot.storage import PostgresResearchStore, create_neon_pool
 from sec_research_copilot.transform.risk_diffs import compute_risk_diff
 
 
@@ -204,19 +208,254 @@ async def run_offline_evals(
     )
 
 
+class LiveEvalCase(BaseModel):
+    """Single live evaluation benchmark case."""
+
+    id: str
+    category: str
+    ticker: str
+    as_of_date: str
+    query: str
+    followup_query: str | None = None
+    expected_abstain: bool | None = None
+    expected_route: str | None = None
+    expect_invalid_error: bool = False
+    forbidden_substrings: list[str] = Field(default_factory=list)
+    require_xbrl_metrics: list[str] = Field(default_factory=list)
+    forbid_duplicate_quotes: bool = False
+    forbid_novelty_badges: bool = False
+
+
+class LiveCaseResult(BaseModel):
+    """Per-case live evaluation result and diagnostics."""
+
+    id: str
+    passed: bool
+    latency_ms: float
+    route_taken: str | None = None
+    verifier_passed: bool | None = None
+    cache_hit: bool = False
+    reason: str | None = None
+
+
+class LiveEvalSummary(BaseModel):
+    """Aggregate live evaluation report."""
+
+    total: int
+    passed: int
+    verifier_pass_rate: float
+    cache_hits: int
+    provider_fallback_count: int
+    p50_ms: float
+    p95_ms: float
+    results: list[LiveCaseResult]
+
+
+def load_live_cases(
+    path: Path = Path("evals/live_cases.json"),
+) -> list[LiveEvalCase]:
+    """Load versioned live stress-test cases."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return [LiveEvalCase.model_validate(item) for item in raw]
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    idx = min(len(sorted_vals) - 1, max(0, int(round((pct / 100.0) * (len(sorted_vals) - 1)))))
+    return round(sorted_vals[idx], 2)
+
+
+async def run_live_evals(
+    settings: Settings,
+    cases_path: Path = Path("evals/live_cases.json"),
+) -> LiveEvalSummary:
+    """Run live end-to-end stress-test battery against Neon Postgres and LLM providers."""
+    pool = create_neon_pool(settings)
+    if pool is None:
+        raise RuntimeError("DATABASE_URL must be configured for --live evaluation.")
+    cases = load_live_cases(cases_path)
+    results: list[LiveCaseResult] = []
+    latencies: list[float] = []
+    cache_hits = 0
+    fallback_count = 0
+    verifier_checks = 0
+    verifier_passes = 0
+
+    await pool.open()
+    try:
+        store = PostgresResearchStore(pool)
+        orch = CopilotOrchestrator(settings=settings, store=store)
+        for case in cases:
+            t0 = time.perf_counter()
+            if case.expect_invalid_error:
+                try:
+                    await orch.answer_query(
+                        query=case.query, ticker=case.ticker, as_of_date=case.as_of_date
+                    )
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+                    latencies.append(elapsed)
+                    results.append(
+                        LiveCaseResult(
+                            id=case.id,
+                            passed=False,
+                            latency_ms=elapsed,
+                            reason="Expected InvalidQueryError, but query succeeded.",
+                        )
+                    )
+                except InvalidQueryError:
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+                    latencies.append(elapsed)
+                    results.append(
+                        LiveCaseResult(
+                            id=case.id, passed=True, latency_ms=elapsed, route_taken="fast_fail"
+                        )
+                    )
+                continue
+
+            try:
+                ans = await orch.answer_query(
+                    query=case.query, ticker=case.ticker, as_of_date=case.as_of_date
+                )
+            except Exception as exc:
+                elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+                latencies.append(elapsed)
+                results.append(
+                    LiveCaseResult(
+                        id=case.id,
+                        passed=False,
+                        latency_ms=elapsed,
+                        reason=f"{type(exc).__name__}: {exc}",
+                    )
+                )
+                continue
+
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+            latencies.append(elapsed)
+            if ans.cache_hit:
+                cache_hits += 1
+            if ans.provider_errors:
+                fallback_count += 1
+            if not ans.abstained:
+                verifier_checks += 1
+                if ans.verifier_passed:
+                    verifier_passes += 1
+
+            failures: list[str] = []
+            if case.expected_abstain is not None and ans.abstained != case.expected_abstain:
+                failures.append(f"abstained={ans.abstained} != {case.expected_abstain}")
+            if case.expected_route and ans.route_taken != case.expected_route:
+                failures.append(f"route={ans.route_taken} != {case.expected_route}")
+            if "groq" in ans.provider_errors and "413" in ans.provider_errors["groq"]:
+                failures.append("groq_413_payload_too_large")
+
+            haystack = (
+                ans.answer
+                + " "
+                + " ".join(
+                    c.accession_number + " " + c.quote_span
+                    for cl in ans.claims
+                    for c in cl.citations
+                )
+            ).lower()
+            for bad in case.forbidden_substrings:
+                if bad.lower() in haystack:
+                    failures.append(f"forbidden_substring:{bad}")
+
+            if case.require_xbrl_metrics:
+                cited_xbrl = {
+                    c.chunk_id.split("#XBRL#", 1)[1]
+                    for cl in ans.claims
+                    for c in cl.citations
+                    if "#XBRL#" in c.chunk_id
+                }
+                for req_m in case.require_xbrl_metrics:
+                    if req_m not in cited_xbrl:
+                        failures.append(f"missing_xbrl:{req_m}")
+
+            if case.forbid_duplicate_quotes:
+                seen_quotes: set[str] = set()
+                for cl in ans.claims:
+                    for c in cl.citations:
+                        nq = " ".join(c.quote_span.lower().split())
+                        if nq in seen_quotes:
+                            failures.append("duplicate_quote_span")
+                            break
+                        seen_quotes.add(nq)
+
+            if case.forbid_novelty_badges:
+                if any(cl.novelty in ("NEW", "MODIFIED") for cl in ans.claims):
+                    failures.append("unexpected_novelty_badge")
+
+            if case.followup_query:
+                ans2 = await orch.answer_query(
+                    query=case.followup_query,
+                    ticker=case.ticker,
+                    as_of_date=case.as_of_date,
+                )
+                if ans2.cache_hit:
+                    failures.append("semantic_cache_collision_on_followup")
+
+            results.append(
+                LiveCaseResult(
+                    id=case.id,
+                    passed=not failures,
+                    latency_ms=elapsed,
+                    route_taken=ans.route_taken,
+                    verifier_passed=ans.verifier_passed,
+                    cache_hit=ans.cache_hit,
+                    reason="; ".join(failures) if failures else None,
+                )
+            )
+    finally:
+        await pool.close()
+
+    sorted_lat = sorted(latencies)
+    passed_cnt = sum(1 for r in results if r.passed)
+    return LiveEvalSummary(
+        total=len(results),
+        passed=passed_cnt,
+        verifier_pass_rate=round(verifier_passes / verifier_checks, 4) if verifier_checks else 1.0,
+        cache_hits=cache_hits,
+        provider_fallback_count=fallback_count,
+        p50_ms=_percentile(sorted_lat, 50),
+        p95_ms=_percentile(sorted_lat, 95),
+        results=results,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run golden evaluation suite")
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Run against live Neon Postgres and LLM providers (SKIPs if creds unset).",
+        help="Run against live Neon Postgres and LLM providers (fails loudly if unconfigured).",
     )
     args = parser.parse_args()
     if args.live:
         settings = Settings()
-        if not settings.database_url or not settings.gemini_api_key:
-            print("SKIP: --live evals skipped because DATABASE_URL or GEMINI_API_KEY is unset.")
-            return
+        has_llm = bool(
+            settings.gemini_api_key or settings.groq_api_key or settings.openrouter_api_key
+        )
+        if not settings.database_url or not has_llm:
+            print(
+                "ERROR: --live evals require DATABASE_URL and at least one LLM API key "
+                "(GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY).",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        live_summary = asyncio.run(run_live_evals(settings))
+        for res in live_summary.results:
+            status = "PASS" if res.passed else "FAIL"
+            print(
+                f"{res.id:30s} | {status:4s} | {res.latency_ms:8.1f}ms | "
+                f"{str(res.route_taken or '-'):20s} | {res.reason or ''}"
+            )
+        print(live_summary.model_dump_json(indent=2))
+        if live_summary.passed < live_summary.total:
+            sys.exit(1)
+        return
+
     summary = asyncio.run(run_offline_evals())
     print(summary.model_dump_json())
     if summary.pit_leakage_count > 0 or summary.passed < summary.total:

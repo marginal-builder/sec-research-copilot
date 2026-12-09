@@ -51,3 +51,26 @@ def truncate_at_word_boundary(text: str, max_chars: int = 240) -> str:
     if not clipped:
         clipped = cleaned[:max_chars]
     return f"{clipped}..."
+
+
+def clean_fragment_lead_in(span: str, full_body: str, *, max_prefix_chars: int = 180) -> str:
+    """Expand lowercase mid-list fragments backward to their parent stem sentence."""
+    stripped = span.strip()
+    if not stripped or not stripped[0].islower():
+        return stripped
+    idx = full_body.find(stripped[:40])
+    if idx > 0:
+        prefix = full_body[max(0, idx - max_prefix_chars) : idx]
+        # Walk back to the start of the current sentence/paragraph
+        boundaries = [
+            prefix.rfind("\n\n"),
+            prefix.rfind(". "),
+            prefix.rfind("! "),
+            prefix.rfind("? "),
+        ]
+        start_off = max(boundaries)
+        stem = prefix[start_off + 2 :].strip() if start_off >= 0 else prefix.strip()
+        stem = re.sub(r"^[•▪◦●\-\s]+", "", strip_layout_table_pipes(stem)).strip()
+        if stem and not stem[0].islower():
+            return f"{stem} {stripped}".strip()
+    return stripped[0].upper() + stripped[1:]

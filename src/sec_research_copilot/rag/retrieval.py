@@ -184,25 +184,51 @@ def _token_jaccard(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
+def _strip_chunk_header(text: str) -> str:
+    body = text.strip()
+    if body.startswith("[") and "\n" in body:
+        body = body.split("\n", 1)[1].strip()
+    return body
+
+
+def _long_sentences(text: str, *, min_chars: int = 60) -> set[str]:
+    body = _strip_chunk_header(text)
+    return {
+        " ".join(s.lower().split())
+        for s in re.split(r"(?<=[.!?])\s+|\n+", body)
+        if len(" ".join(s.split())) >= min_chars
+    }
+
+
 def deduplicate_vintage_chunks(
     candidates: list[RetrievalCandidate],
     *,
-    max_similarity: float = 0.72,
+    max_similarity: float = 0.55,
+    prefer_latest_filing: bool = True,
 ) -> list[RetrievalCandidate]:
-    """Keep latest-vintage chunks and drop near-duplicate older boilerplate."""
+    """Keep latest-vintage chunks and drop near-duplicate or overlapping boilerplate."""
     ordered = sorted(
         candidates,
         key=lambda c: (
+            c.filing_date if prefer_latest_filing else date.min,
             c.rerank_score if c.rerank_score is not None else c.rrf_score,
-            c.filing_date,
         ),
         reverse=True,
     )
     kept: list[RetrievalCandidate] = []
+    kept_bodies: list[str] = []
+    kept_sents: list[set[str]] = []
     for cand in ordered:
-        if any(_token_jaccard(cand.content_md, k.content_md) >= max_similarity for k in kept):
+        body = _strip_chunk_header(cand.content_md)
+        sents = _long_sentences(body)
+        is_dup = any(_token_jaccard(body, kb) >= max_similarity for kb in kept_bodies)
+        if not is_dup and sents:
+            is_dup = any(bool(sents & ks) for ks in kept_sents)
+        if is_dup:
             continue
         kept.append(cand)
+        kept_bodies.append(body)
+        kept_sents.append(sents)
     return kept
 
 
@@ -415,8 +441,9 @@ async def hybrid_search_store(
             reranker_skipped=True,
         )
     reranked = await reranker.rerank(query_text, rrf_candidates, top_k=top_k + 4)
+    deduped_reranked = deduplicate_vintage_chunks(reranked.chunks)
     return RetrievalResult(
-        chunks=_select_with_mda_slots(reranked.chunks, top_k=top_k),
+        chunks=_select_with_mda_slots(deduped_reranked, top_k=top_k),
         reranker_skipped=reranked.reranker_skipped,
     )
 

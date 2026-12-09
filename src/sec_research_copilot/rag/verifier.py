@@ -8,8 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from sec_research_copilot.contracts.models import CitationAnswer, ClaimWithCitation
-from sec_research_copilot.transform.text_utils import split_sec_sentences
+from sec_research_copilot.contracts.models import CitationAnswer, CitationRef, ClaimWithCitation
+from sec_research_copilot.transform.text_utils import clean_fragment_lead_in, split_sec_sentences
 
 _SCALE_MULTIPLIERS: dict[str, float] = {
     "k": 1e3,
@@ -167,7 +167,40 @@ def extract_best_supporting_span(
             best_score = score
             best_sent = sent
 
-    return best_sent, round(best_score, 4), best_score >= min_score
+    return clean_fragment_lead_in(best_sent, body), round(best_score, 4), best_score >= min_score
+
+
+def deduplicate_answer_citations(answer: CitationAnswer) -> CitationAnswer:
+    """Collapse identical normalized ``quote_span`` citations across an answer."""
+    if not answer.claims:
+        return answer
+    canonical_by_quote: dict[str, CitationRef] = {}
+    next_idx = 1
+    new_claims: list[ClaimWithCitation] = []
+    for claim in answer.claims:
+        dedup_refs: list[CitationRef] = []
+        new_markers: list[int] = []
+        seen_cids: set[str] = set()
+        for cit in claim.citations:
+            norm_q = " ".join(cit.quote_span.lower().split())
+            if norm_q in canonical_by_quote:
+                canon = canonical_by_quote[norm_q]
+            else:
+                canon = cit.model_copy(update={"citation_index": next_idx})
+                canonical_by_quote[norm_q] = canon
+                next_idx += 1
+            if canon.chunk_id not in seen_cids:
+                seen_cids.add(canon.chunk_id)
+                dedup_refs.append(canon)
+                if canon.citation_index is not None:
+                    new_markers.append(canon.citation_index)
+        if dedup_refs:
+            new_claims.append(
+                claim.model_copy(
+                    update={"citations": dedup_refs, "citation_markers": new_markers}
+                )
+            )
+    return answer.model_copy(update={"claims": new_claims})
 
 
 def _strip_exempt_tokens(text: str) -> str:

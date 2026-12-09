@@ -48,6 +48,7 @@ from sec_research_copilot.rag.retrieval import (
 )
 from sec_research_copilot.rag.verifier import (
     claim_entailed_by_xbrl,
+    deduplicate_answer_citations,
     extract_best_supporting_span,
     gate_claim_novelty,
     is_xbrl_citation_id,
@@ -312,13 +313,15 @@ def hydrate_and_render_claims(
         badge = f"[{cl.novelty}] " if cl.novelty in ("NEW", "MODIFIED") else ""
         lines.append(f"**{cl.theme}** ({cl.materiality}): {badge}{cl.statement} {marker_str}")
 
-    return CitationAnswer(
-        answer="\n".join(lines),
-        claims=hydrated_claims,
-        abstained=False,
-        as_of_cutoff=as_of_cutoff,
-        route_taken=route_taken,
-        provider_errors=provider_errors,
+    return deduplicate_answer_citations(
+        CitationAnswer(
+            answer="\n".join(lines),
+            claims=hydrated_claims,
+            abstained=False,
+            as_of_cutoff=as_of_cutoff,
+            route_taken=route_taken,
+            provider_errors=provider_errors,
+        )
     )
 
 

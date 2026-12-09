@@ -23,10 +23,26 @@ jobs:
         run: uv run ruff check src tests
       - name: Typecheck (mypy)
         run: uv run mypy src
+      - name: Architecture Boundary Gate
+        run: |
+          BAD_SQL=$(grep -rnE --include="*.py" "psycopg|execute\(" src/sec_research_copilot/ | grep -v "^src/sec_research_copilot/storage/" || true)
+          if [ -n "$BAD_SQL" ]; then
+            echo "ERROR: psycopg/execute() found outside storage/:"
+            echo "$BAD_SQL"
+            exit 1
+          fi
+          BAD_STATE=$(grep -rnE --include="*.py" "InMemorySemanticCache|self\._traces" src/sec_research_copilot/serving/ || true)
+          if [ -n "$BAD_STATE" ]; then
+            echo "ERROR: process-local cache/traces found in serving/:"
+            echo "$BAD_STATE"
+            exit 1
+          fi
       - name: Test (pytest)
         run: uv run pytest -q
       - name: Offline Golden Eval Gate
         run: uv run python -m sec_research_copilot.evals.runner
+      - name: In-Memory E2E Smoke Test (REST + SSE + MCP + A2A)
+        run: uv run python -m sec_research_copilot.evals.smoke_test --in-memory
       - name: Docker build and 512m memory smoke check
         run: |
           docker build -t sec-research-copilot:ci .
