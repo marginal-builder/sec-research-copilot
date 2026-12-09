@@ -189,6 +189,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except UnknownTickerError as exc:
                 err_json = json.dumps({"detail": str(exc)})
                 yield f"event: error\ndata: {err_json}\n\n"
+            except Exception as exc:
+                err_json = json.dumps({"detail": f"Internal stream error: {type(exc).__name__}"})
+                yield f"event: error\ndata: {err_json}\n\n"
             yield "event: done\ndata: {}\n\n"
 
         return StreamingResponse(
@@ -196,6 +199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
             },
         )

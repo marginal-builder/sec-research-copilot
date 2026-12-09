@@ -109,8 +109,10 @@ class GeminiEmbedder:
         return await self._embed_batched(texts, task_type="RETRIEVAL_DOCUMENT")
 
     async def embed_query(self, query: str) -> list[float]:
-        """Embed a single query with ``taskType='RETRIEVAL_QUERY'``."""
-        vectors = await self._embed_batched([query], task_type="RETRIEVAL_QUERY")
+        """Embed a single query with ``taskType='RETRIEVAL_QUERY'`` (fail-fast on 429)."""
+        vectors = await self._embed_batched(
+            [query], task_type="RETRIEVAL_QUERY", max_429_retries=0
+        )
         return vectors[0]
 
     async def _embed_batched(
@@ -118,6 +120,7 @@ class GeminiEmbedder:
         texts: list[str],
         *,
         task_type: Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"],
+        max_429_retries: int = 4,
     ) -> list[list[float]]:
         if not texts:
             return []
@@ -146,14 +149,14 @@ class GeminiEmbedder:
                         for t in batch
                     ]
                 }
-                for attempt in range(5):
+                for attempt in range(max_429_retries + 1):
                     resp = await client.post(
                         url,
                         headers={"x-goog-api-key": self._api_key},
                         json=payload,
                     )
                     if resp.status_code == 429:
-                        if attempt < 4:
+                        if attempt < max_429_retries:
                             retry_after = float(
                                 resp.headers.get("Retry-After", 20 * (attempt + 1))
                             )

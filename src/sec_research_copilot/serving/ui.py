@@ -136,126 +136,167 @@ def render_index_html() -> str:
       const answerBox = document.getElementById("answer-box");
       const citList = document.getElementById("citation-list");
       const flagBtn = document.getElementById("flag-btn");
+      const submitBtn = document.querySelector("#query-form button[type='submit']");
 
       answerBox.textContent = "Streaming grounded response...";
       citList.innerHTML = "";
       flagBtn.disabled = true;
+      if (submitBtn) submitBtn.disabled = true;
 
       const headers = { "Content-Type": "application/json" };
       if (tiingoToken) headers["X-Tiingo-Token"] = tiingoToken;
 
-      const resp = await fetch("/api/v1/query/stream", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ query, ticker, as_of_date: asOf }),
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
+      let receivedTerminalFrame = false;
 
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let currentEvent = "message";
+      try {
+        const resp = await fetch("/api/v1/query/stream", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ query, ticker, as_of_date: asOf }),
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          let detail = "HTTP " + resp.status;
+          try {
+            const errJson = await resp.json();
+            if (errJson && errJson.detail) detail = errJson.detail;
+          } catch (_) {}
+          answerBox.textContent = "Error: " + detail;
+          return;
+        }
+        if (!resp.body) {
+          answerBox.textContent = "Error: Empty response stream from server.";
+          return;
+        }
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (line.startsWith("event: ")) {
-            currentEvent = line.slice(7).trim();
-            continue;
-          }
-          if (line.startsWith("data: ")) {
-            const raw = line.slice(6).trim();
-            if (!raw || raw === "{}") continue;
-            const parsed = JSON.parse(raw);
-            if (currentEvent === "verification_failed") {
-              const fallback = "Insufficient grounded evidence in filed documents.";
-              answerBox.innerHTML = "<p>" + escapeHtml(parsed.answer || fallback) + "</p>";
-              citList.innerHTML = "";
-              flagBtn.disabled = false;
-            } else if (parsed.answer) {
-              lastQuery = query;
-              lastAnswer = parsed.answer;
-              const route = parsed.route_taken || "unknown";
-              const errs = parsed.provider_errors && Object.keys(parsed.provider_errors).length
-                ? " (" + Object.entries(parsed.provider_errors)
-                    .map(([k, v]) => k + ":" + v).join(", ") + ")"
-                : "";
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let currentEvent = "message";
 
-              let html = "<div class='pill'>Synthesizer: " + escapeHtml(route + errs) + "</div>";
-              const claims = parsed.claims || [];
-              if (claims.length > 0 && !parsed.abstained) {
-                const byTheme = new Map();
-                for (const cl of claims) {
-                  const th = cl.theme || "Key Findings";
-                  if (!byTheme.has(th)) byTheme.set(th, []);
-                  byTheme.get(th).push(cl);
-                }
-                for (const [theme, items] of byTheme.entries()) {
-                  html += "<div class='theme-group'><div class='theme-title'>" +
-                    escapeHtml(theme) + "</div><ul class='claim-list'>";
-                  for (const cl of items) {
-                    let badges = "";
-                    if (cl.materiality === "HIGH") {
-                      badges += "<span class='badge badge-high'>HIGH</span>";
-                    }
-                    if (cl.novelty === "NEW") {
-                      badges += "<span class='badge badge-new'>NEW</span>";
-                    } else if (cl.novelty === "MODIFIED") {
-                      badges += "<span class='badge badge-mod'>MODIFIED</span>";
-                    }
-                    const markers = (cl.citation_markers || []).map((m) =>
-                      "<a class='cit-link' href='#cit-" + m +
-                      "' onclick=\\"document.getElementById('citation-drawer').open=true\\">[" +
-                      m + "]</a>"
-                    ).join("");
-                    html += "<li>" + badges + escapeHtml(cl.statement) + markers + "</li>";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (line.startsWith("event: ")) {
+              currentEvent = line.slice(7).trim();
+              continue;
+            }
+            if (line.startsWith("data: ")) {
+              const raw = line.slice(6).trim();
+              if (!raw || raw === "{}") continue;
+              const parsed = JSON.parse(raw);
+              if (currentEvent === "error") {
+                receivedTerminalFrame = true;
+                answerBox.textContent = "Error: " + (parsed.detail || "Stream error");
+                citList.innerHTML = "";
+              } else if (currentEvent === "verification_failed") {
+                receivedTerminalFrame = true;
+                const fallback = "Insufficient grounded evidence in filed documents.";
+                answerBox.innerHTML = "<p>" + escapeHtml(parsed.answer || fallback) + "</p>";
+                citList.innerHTML = "";
+                flagBtn.disabled = false;
+              } else if (parsed.answer) {
+                receivedTerminalFrame = true;
+                lastQuery = query;
+                lastAnswer = parsed.answer;
+                const route = parsed.route_taken || "unknown";
+                const errs = parsed.provider_errors && Object.keys(parsed.provider_errors).length
+                  ? " (" + Object.entries(parsed.provider_errors)
+                      .map(([k, v]) => k + ":" + v).join(", ") + ")"
+                  : "";
+
+                let html = "<div class='pill'>Synthesizer: " + escapeHtml(route + errs) + "</div>";
+                const claims = parsed.claims || [];
+                if (claims.length > 0 && !parsed.abstained) {
+                  const byTheme = new Map();
+                  for (const cl of claims) {
+                    const th = cl.theme || "Key Findings";
+                    if (!byTheme.has(th)) byTheme.set(th, []);
+                    byTheme.get(th).push(cl);
                   }
-                  html += "</ul></div>";
+                  for (const [theme, items] of byTheme.entries()) {
+                    html += "<div class='theme-group'><div class='theme-title'>" +
+                      escapeHtml(theme) + "</div><ul class='claim-list'>";
+                    for (const cl of items) {
+                      let badges = "";
+                      if (cl.materiality === "HIGH") {
+                        badges += "<span class='badge badge-high'>HIGH</span>";
+                      }
+                      if (cl.novelty === "NEW") {
+                        badges += "<span class='badge badge-new'>NEW</span>";
+                      } else if (cl.novelty === "MODIFIED") {
+                        badges += "<span class='badge badge-mod'>MODIFIED</span>";
+                      }
+                      const markers = (cl.citation_markers || []).map((m) =>
+                        "<a class='cit-link' href='#cit-" + m +
+                        "' onclick=\\"document.getElementById('citation-drawer').open=true\\">[" +
+                        m + "]</a>"
+                      ).join("");
+                      html += "<li>" + badges + escapeHtml(cl.statement) + markers + "</li>";
+                    }
+                    html += "</ul></div>";
+                  }
+                } else {
+                  html += "<p>" + escapeHtml(parsed.answer) + "</p>";
                 }
-              } else {
-                html += "<p>" + escapeHtml(parsed.answer) + "</p>";
-              }
-              answerBox.innerHTML = html;
+                answerBox.innerHTML = html;
 
-              // Deduplicated numbered Citation Drawer
-              const dedup = new Map();
-              for (const cl of claims) {
-                for (const c of (cl.citations || [])) {
-                  if (!dedup.has(c.chunk_id)) dedup.set(c.chunk_id, c);
+                // Deduplicated numbered Citation Drawer
+                const dedup = new Map();
+                for (const cl of claims) {
+                  for (const c of (cl.citations || [])) {
+                    if (!dedup.has(c.chunk_id)) dedup.set(c.chunk_id, c);
+                  }
                 }
+                const ordered = Array.from(dedup.values()).sort(
+                  (a, b) => (a.citation_index || 999) - (b.citation_index || 999)
+                );
+                let drawerHtml = "";
+                ordered.forEach((c, i) => {
+                  const idx = c.citation_index || (i + 1);
+                  const formLabel = c.form_type ? ("Form " + c.form_type) : "Filing";
+                  const secText = c.section_label || sectionLabel(c.form_type, c.section_code);
+                  const periodEnd = c.period_end_date
+                    ? (" ended " + escapeHtml(c.period_end_date))
+                    : "";
+                  const periodTxt = c.period_label
+                    ? (" &middot; " + escapeHtml(c.period_label) + periodEnd)
+                    : "";
+                  drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
+                    "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
+                    " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
+                    escapeHtml(secText) + periodTxt +
+                    " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
+                    escapeHtml(c.chunk_id) + "</span></div>" +
+                    "<div>" + escapeHtml(c.quote_span) + "</div></div>";
+                });
+                citList.innerHTML = drawerHtml;
+                flagBtn.disabled = false;
+              } else if (parsed.detail) {
+                receivedTerminalFrame = true;
+                answerBox.textContent = "Error: " + parsed.detail;
               }
-              const ordered = Array.from(dedup.values()).sort(
-                (a, b) => (a.citation_index || 999) - (b.citation_index || 999)
-              );
-              let drawerHtml = "";
-              ordered.forEach((c, i) => {
-                const idx = c.citation_index || (i + 1);
-                const formLabel = c.form_type ? ("Form " + c.form_type) : "Filing";
-                const secText = c.section_label || sectionLabel(c.form_type, c.section_code);
-                const periodEnd = c.period_end_date
-                  ? (" ended " + escapeHtml(c.period_end_date))
-                  : "";
-                const periodTxt = c.period_label
-                  ? (" &middot; " + escapeHtml(c.period_label) + periodEnd)
-                  : "";
-                drawerHtml += "<div class='cit-item' id='cit-" + idx + "'>" +
-                  "<div class='cit-meta'>[" + idx + "] " + escapeHtml(formLabel) +
-                  " (Filed " + escapeHtml(c.filing_date) + ") &middot; " +
-                  escapeHtml(secText) + periodTxt +
-                  " <span class='cit-id' title='" + escapeHtml(c.chunk_id) + "'>" +
-                  escapeHtml(c.chunk_id) + "</span></div>" +
-                  "<div>" + escapeHtml(c.quote_span) + "</div></div>";
-              });
-              citList.innerHTML = drawerHtml;
-              flagBtn.disabled = false;
-            } else if (parsed.detail) {
-              answerBox.textContent = "Error: " + parsed.detail;
             }
           }
         }
+        if (!receivedTerminalFrame) {
+          answerBox.textContent = "Error: Stream closed before an answer was received.";
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          answerBox.textContent = "Error: Request timed out after 45s. Please try again.";
+        } else {
+          answerBox.textContent = "Error: " + (err && err.message ? err.message : String(err));
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 

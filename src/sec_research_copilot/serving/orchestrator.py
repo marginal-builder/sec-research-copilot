@@ -20,7 +20,10 @@ from sec_research_copilot.contracts.models import (
     normalize_as_of_cutoff,
 )
 from sec_research_copilot.rag.cache import InMemorySemanticCache
-from sec_research_copilot.rag.embedder import GeminiEmbedder
+from sec_research_copilot.rag.embedder import (
+    EmbeddingQuotaExhaustedError,
+    GeminiEmbedder,
+)
 from sec_research_copilot.rag.guardrails import GroqPromptGuard
 from sec_research_copilot.rag.retrieval import (
     CloudflareReranker,
@@ -145,7 +148,7 @@ class CopilotOrchestrator:
                     )
                     candidates = ret.chunks
                     reranker_skipped = ret.reranker_skipped
-                except httpx.HTTPError as exc:
+                except (httpx.HTTPError, EmbeddingQuotaExhaustedError) as exc:
                     extra_errors["embedder"] = type(exc).__name__
                     ret = await fts_only_search_postgres(
                         pool,
