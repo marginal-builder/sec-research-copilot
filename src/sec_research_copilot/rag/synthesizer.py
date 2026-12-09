@@ -25,6 +25,7 @@ from sec_research_copilot.contracts.models import (
     SynthesizedClaim,
 )
 from sec_research_copilot.rag.cache import (
+    PIPELINE_FINGERPRINT,
     InMemorySemanticCache,
     SemanticCacheKey,
     build_issuer_watermark,
@@ -864,6 +865,7 @@ async def run_grounded_pipeline(
     exact_hash: str | None = None,
     normalized_query: str | None = None,
     embedding_model_id: str = EMBEDDING_MODEL_ID,
+    bypass_cache: bool = False,
     on_stage: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[CitationAnswer, QueryTraceRecord]:
     """Execute full grounded query lifecycle with Claim-First verification & hydration."""
@@ -922,7 +924,7 @@ async def run_grounded_pipeline(
     cache_key = SemanticCacheKey(
         cik_or_watermark=watermark,
         as_of_cutoff=effective_cutoff,
-        prompt_version=PROMPT_VERSION,
+        prompt_version=f"{PROMPT_VERSION}:{PIPELINE_FINGERPRINT}",
         access_mode=access_mode,
         embedding_model_id=embedding_model_id,
         generator_model_id="gemini-3.1-flash-lite",
@@ -931,8 +933,8 @@ async def run_grounded_pipeline(
         extracted_kpi=extracted_kpi,
     )
     if on_stage is not None:
-        await on_stage("cache", {"status": "checking"})
-    if query_embedding is not None and not is_future_cutoff:
+        await on_stage("cache", {"status": "checking" if not bypass_cache else "bypassed"})
+    if query_embedding is not None and not is_future_cutoff and not bypass_cache:
         cached: dict[str, Any] | None = None
         if store is not None:
             cached = await store.lookup_semantic_cache(
@@ -1067,7 +1069,8 @@ async def run_grounded_pipeline(
         )
 
     can_write_cache = (
-        query_embedding is not None
+        not bypass_cache
+        and query_embedding is not None
         and not is_future_cutoff
         and not retrieval_degraded
         and not missing_facets

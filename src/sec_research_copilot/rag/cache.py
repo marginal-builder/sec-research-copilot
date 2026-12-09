@@ -5,11 +5,39 @@ from __future__ import annotations
 import hashlib
 import math
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
 SEMANTIC_SIMILARITY_FLOOR = 0.97
+CACHE_SCHEMA_VERSION = "2"
+
+
+def compute_pipeline_fingerprint() -> str:
+    """Hash source bytes of verifier, retrieval, synthesizer, chunker, and sections.
+
+    Ensures any code change to verification, retrieval, prompting, or chunking
+    automatically invalidates L1 and L3 caches without manual version bumps.
+    """
+    pkg_root = Path(__file__).resolve().parent.parent
+    rel_paths = (
+        "rag/verifier.py",
+        "rag/retrieval.py",
+        "rag/synthesizer.py",
+        "transform/chunker.py",
+        "transform/sections.py",
+    )
+    h = hashlib.sha256(f"schema:{CACHE_SCHEMA_VERSION}".encode())
+    for rel in rel_paths:
+        p = pkg_root / rel
+        if p.exists():
+            h.update(rel.encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+PIPELINE_FINGERPRINT = compute_pipeline_fingerprint()
 
 
 def build_issuer_watermark(

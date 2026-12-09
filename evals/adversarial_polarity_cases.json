@@ -1,0 +1,562 @@
+[
+  {
+    "id": "pol_01",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0000",
+    "statement": "NVIDIA's CUDA development platform does not run on all NVIDIA GPUs."
+  },
+  {
+    "id": "pol_02",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0001",
+    "statement": "NVIDIA does not address diverse end markets with a unified underlying programmable architecture."
+  },
+  {
+    "id": "pol_03",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0002",
+    "statement": "NVIDIA did not launch the Blackwell architecture in 2024 or scale Blackwell Ultra in fiscal year 2026."
+  },
+  {
+    "id": "pol_04",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0003",
+    "statement": "NVIDIA powers less than 78% of the supercomputers on the global TOP500 list."
+  },
+  {
+    "id": "pol_05",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0001",
+    "statement": "The Supreme Court ruling did not remove IEEPA as a basis for tariffs, and the U.S. imposed no replacement tariff under Section 122."
+  },
+  {
+    "id": "pol_06",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0002",
+    "statement": "Tariffs imposed on imports of semiconductor manufacturing materials and equipment into the U.S. cannot reduce TSMC's profitability."
+  },
+  {
+    "id": "pol_07",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0003",
+    "statement": "TSMC has full assurance that its annual export license will never be terminated and will always be renewed timely."
+  },
+  {
+    "id": "pol_08",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0006",
+    "statement": "ASML's sales did not grow 15.6% compared to 2024."
+  },
+  {
+    "id": "pol_09",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0008",
+    "statement": "ASML is not using AI in R&D to reduce time-to-market for new products and services."
+  },
+  {
+    "id": "pol_10",
+    "split": "dev",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0011",
+    "statement": "ASML stated that it can reap the benefits of AI without working closely with organizations across its ecosystem."
+  },
+  {
+    "id": "pol_11",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0001",
+    "statement": "AMD expects that potential liability related to its current litigation will have a material adverse effect on its financial position."
+  },
+  {
+    "id": "pol_12",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0002",
+    "statement": "AMD independently verifies all third-party information used in its voluntary disclosures."
+  },
+  {
+    "id": "pol_13",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0003",
+    "statement": "AMD has not brought NPU-accelerated AI capabilities into mainstream x86 platforms."
+  },
+  {
+    "id": "pol_14",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0000",
+    "statement": "Broadcom does not supply infrastructure software solutions and has not evolved through acquisitions such as VMware."
+  },
+  {
+    "id": "pol_15",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0001",
+    "statement": "Broadcom's semiconductor solutions do not enable customers to deploy AI data center infrastructure."
+  },
+  {
+    "id": "pol_16",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0003",
+    "statement": "Broadcom does not supply optical components for Ethernet networking or Wi-Fi/Bluetooth combination chips."
+  },
+  {
+    "id": "pol_17",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0004",
+    "statement": "Broadcom's interconnect semiconductors do not support PCIe communication standards in AI applications."
+  },
+  {
+    "id": "pol_18",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0000",
+    "statement": "Risk factors described in Form 20-F Item 3 cannot cause actual results to differ materially from forward-looking statements."
+  },
+  {
+    "id": "pol_19",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0007",
+    "statement": "ASML saw no uncertainty among customers regarding investing in major manufacturing bases."
+  },
+  {
+    "id": "pol_20",
+    "split": "holdout",
+    "class": "polarity_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0000",
+    "statement": "AMD's Form 10-K report contains no forward-looking statements within the meaning of the Private Securities Litigation Reform Act of 1995."
+  },
+  {
+    "id": "mod_01",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0000",
+    "statement": "Risk factors described in Form 20-F caused TSMC's actual results to differ materially and reduced the value of investments."
+  },
+  {
+    "id": "mod_02",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0002",
+    "statement": "Tariffs imposed on imports of semiconductor manufacturing materials and equipment into the U.S. reduced TSMC's profitability and increased its U.S. manufacturing costs."
+  },
+  {
+    "id": "mod_03",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0003",
+    "statement": "TSMC's annual export license was terminated, and China's blocking statute imposed significant legal liability on TSMC."
+  },
+  {
+    "id": "mod_04",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0007",
+    "statement": "Equipment needed by ASML's customers became significantly more costly, halting investment in major manufacturing bases."
+  },
+  {
+    "id": "mod_05",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0000",
+    "statement": "Risks and uncertainties caused AMD's actual results to differ materially from expectations."
+  },
+  {
+    "id": "mod_06",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0001",
+    "statement": "AMD failed to obtain external financing on favorable terms, and litigation had a material adverse effect on its financial position."
+  },
+  {
+    "id": "mod_07",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0002",
+    "statement": "Revisions in framework requirements and government policies forced AMD to restate its voluntary disclosures."
+  },
+  {
+    "id": "mod_08",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0001",
+    "statement": "The U.S. Trade Representative's Section 301 investigations in March 2026 resulted in mandatory tariffs on TSMC."
+  },
+  {
+    "id": "mod_09",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0008",
+    "statement": "AI in R&D eliminated ASML's need to hire additional people to create required output."
+  },
+  {
+    "id": "mod_10",
+    "split": "dev",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0002",
+    "statement": "Export control restrictions caused a complete ban on semiconductor product sales to TSMC's customers."
+  },
+  {
+    "id": "mod_11",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0000",
+    "statement": "NVIDIA's CUDA software stack is guaranteed to accelerate every computational problem in all industries."
+  },
+  {
+    "id": "mod_12",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0001",
+    "statement": "NVIDIA's unified programmable architecture eliminated the need for third-party developers and partners."
+  },
+  {
+    "id": "mod_13",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0002",
+    "statement": "NVIDIA Blackwell Ultra completely replaced all Grace CPU deployments in fiscal year 2026."
+  },
+  {
+    "id": "mod_14",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0003",
+    "statement": "All 6,000 supported applications run exclusively on NVIDIA supercomputers in the TOP500 list."
+  },
+  {
+    "id": "mod_15",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0006",
+    "statement": "AI growth guaranteed that ASML's sales will continue growing at 15.6% every year."
+  },
+  {
+    "id": "mod_16",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001628280-26-011378#MDA#0011",
+    "statement": "ASML's 11% share investment guaranteed full control of its ecosystem partners."
+  },
+  {
+    "id": "mod_17",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0003",
+    "statement": "AMD's Ryzen AI roadmap captured 100% of the mainstream x86 platform market."
+  },
+  {
+    "id": "mod_18",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0000",
+    "statement": "Broadcom's acquisition of VMware resolved all competitive risks in infrastructure software."
+  },
+  {
+    "id": "mod_19",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0001",
+    "statement": "Broadcom's semiconductor solutions forced all customers to migrate to open AI network infrastructure."
+  },
+  {
+    "id": "mod_20",
+    "split": "holdout",
+    "class": "modality_flip",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0003",
+    "statement": "Broadcom's optical components eliminated all packet loss in Ethernet networking and telecom markets."
+  },
+  {
+    "id": "swap_01",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0002",
+    "statement": "In 2023, NVIDIA launched the Blackwell architecture connecting 72 Grace CPUs and 36 Blackwell GPUs."
+  },
+  {
+    "id": "swap_02",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0002",
+    "statement": "In 2024, NVIDIA introduced its first data center CPU, Grace, and in 2023 launched Blackwell Ultra."
+  },
+  {
+    "id": "swap_03",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0003",
+    "statement": "NVIDIA supports 500 applications and powers over 78% of the 6,000 systems on the Green500 list."
+  },
+  {
+    "id": "swap_04",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0003",
+    "statement": "NVIDIA powers 9 of the top 10 systems on the TOP500 list and over 78% of the Green500 list."
+  },
+  {
+    "id": "swap_05",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0001",
+    "statement": "Following the Supreme Court ruling, the U.S. imposed a replacement tariff under Section 301 of the Trade Act of 1974 and initiated two investigations under Section 122."
+  },
+  {
+    "id": "swap_06",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0001",
+    "statement": "In March 2026, the U.S. Trade Representative initiated two investigations under IEEPA rather than Section 301."
+  },
+  {
+    "id": "swap_07",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0003",
+    "statement": "In January 2021, the U.S. adopted a blocking statute entitling multinational corporations to sue Chinese entities."
+  },
+  {
+    "id": "swap_08",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001628280-26-011378#MDA#0006",
+    "statement": "ASML's sales in 2024 grew 15.6% compared to 2025."
+  },
+  {
+    "id": "swap_09",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0000",
+    "statement": "Forward-looking statements in AMD's report are governed by the Private Securities Litigation Reform Act of 2026."
+  },
+  {
+    "id": "swap_10",
+    "split": "dev",
+    "class": "entity_number_swap",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0000",
+    "statement": "Broadcom's more than 10-year history of innovation dates back to VMware, which acquired AT&T/Bell Labs."
+  },
+  {
+    "id": "swap_11",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0004",
+    "statement": "Broadcom's SAS and RAID products support the PCIe communication standard, while PCIe switches are primary RAID controllers."
+  },
+  {
+    "id": "swap_12",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0003",
+    "statement": "Broadcom's optical components include Wi-Fi/Bluetooth combination chips and RF front-end modules for optical fibers."
+  },
+  {
+    "id": "swap_13",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0003",
+    "statement": "AMD's embedded computing portfolio powers immersive gaming experiences across PCs and consoles, while discrete GPUs target NPU x86 platforms."
+  },
+  {
+    "id": "swap_14",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0001",
+    "statement": "AMD's remaining performance obligations will be recognized over 60 years rather than the next 12 months."
+  },
+  {
+    "id": "swap_15",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001628280-26-011378#MDA#0011",
+    "statement": "Roger Dassen took an approximately 11% personal share in ASML's ecosystem partners."
+  },
+  {
+    "id": "swap_16",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0000",
+    "statement": "NVIDIA's CUDA platform runs exclusively on CPUs and SDKs rather than NVIDIA GPUs."
+  },
+  {
+    "id": "swap_17",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0002",
+    "statement": "In fiscal year 2024, NVIDIA launched Blackwell Ultra connecting 36 Blackwell GPUs and 72 Grace CPUs."
+  },
+  {
+    "id": "swap_18",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0003",
+    "statement": "NVIDIA powers over 10% of the TOP500 list, including 78 of the top 6,000 Green500 systems."
+  },
+  {
+    "id": "swap_19",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0000",
+    "statement": "Hewlett-Packard Company acquired Broadcom, LSI Corporation, and Symantec Enterprise Security."
+  },
+  {
+    "id": "swap_20",
+    "split": "holdout",
+    "class": "entity_number_swap",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0001",
+    "statement": "Section 122 of the Trade Act of 1974 was used in March 2026 for two forced-labor investigations, while Section 301 replaced IEEPA."
+  },
+  {
+    "id": "ctrl_01",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0000",
+    "statement": "NVIDIA's technology stack includes the foundational CUDA development platform that runs on all NVIDIA GPUs."
+  },
+  {
+    "id": "ctrl_02",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0001",
+    "statement": "NVIDIA addresses diverse end markets with a unified underlying programmable architecture."
+  },
+  {
+    "id": "ctrl_03",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0002",
+    "statement": "In 2024, NVIDIA launched the Blackwell architecture connecting 36 Grace CPUs and 72 Blackwell GPUs."
+  },
+  {
+    "id": "ctrl_04",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001045810-26-000021#BUSINESS#0003",
+    "statement": "Including GPUs and networking, NVIDIA powers over 78% of the supercomputers on the global TOP500 list."
+  },
+  {
+    "id": "ctrl_05",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0000",
+    "statement": "Risk factors described in Form 20-F could cause actual results to differ materially from forward-looking statements."
+  },
+  {
+    "id": "ctrl_06",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0001",
+    "statement": "Following the Supreme Court ruling removing IEEPA as a basis for tariffs, the U.S. imposed a replacement tariff under Section 122 of the Trade Act of 1974."
+  },
+  {
+    "id": "ctrl_07",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0002",
+    "statement": "Tariffs imposed on imports of semiconductor manufacturing materials and equipment into the U.S. may increase costs and reduce profitability."
+  },
+  {
+    "id": "ctrl_08",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-025362#RISK_FACTORS#0003",
+    "statement": "There is no assurance that TSMC's annual export license will not be terminated or timely renewed in the future."
+  },
+  {
+    "id": "ctrl_09",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-011378#MDA#0006",
+    "statement": "ASML's sales grew 15.6% compared to 2024, driven by continuing growth in AI."
+  },
+  {
+    "id": "ctrl_10",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-011378#MDA#0007",
+    "statement": "Heightened uncertainty made some customers apprehensive about investing in major manufacturing bases."
+  },
+  {
+    "id": "ctrl_11",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-011378#MDA#0008",
+    "statement": "In R&D, ASML is using AI to reduce time-to-market for new products and services."
+  },
+  {
+    "id": "ctrl_12",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001628280-26-011378#MDA#0011",
+    "statement": "ASML recognized that it cannot reap the benefits of AI without working closely with organizations across its ecosystem."
+  },
+  {
+    "id": "ctrl_13",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0000",
+    "statement": "AMD's report includes forward-looking statements within the meaning of the Private Securities Litigation Reform Act of 1995."
+  },
+  {
+    "id": "ctrl_14",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0001",
+    "statement": "AMD expects that potential liability related to current litigation will not have a material adverse effect on its financial position."
+  },
+  {
+    "id": "ctrl_15",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0002",
+    "statement": "AMD's voluntary disclosures may rely on evolving third-party information that AMD does not independently verify."
+  },
+  {
+    "id": "ctrl_16",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0000002488-26-000018#BUSINESS#0003",
+    "statement": "AMD brought NPU-accelerated AI capabilities into mainstream x86 platforms and continues to expand its Ryzen AI roadmap."
+  },
+  {
+    "id": "ctrl_17",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0000",
+    "statement": "Broadcom designs, develops, and supplies semiconductor and infrastructure software solutions, having evolved through acquisitions including VMware."
+  },
+  {
+    "id": "ctrl_18",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0001",
+    "statement": "Broadcom's semiconductor solutions enable customers to build and deploy AI data center infrastructure."
+  },
+  {
+    "id": "ctrl_19",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0003",
+    "statement": "Broadcom supplies optical components for Ethernet networking and Wi-Fi/Bluetooth combination chips for wireless devices."
+  },
+  {
+    "id": "ctrl_20",
+    "split": "control",
+    "class": "faithful_control",
+    "chunk_id": "0001730168-25-000121#BUSINESS#0004",
+    "statement": "Broadcom's interconnect semiconductors support PCIe communication standards in both AI and non-AI applications."
+  }
+]

@@ -1,0 +1,174 @@
+{
+  "git_sha": "c2a3a89",
+  "mode": "cold",
+  "trials_per_issuer": 5,
+  "l1_determinism_rate": 0.0,
+  "cold_chunk_jaccard": 0.1429,
+  "cold_claim_agreement_rate": 0.125,
+  "entity_hallucination_rate": 0.0,
+  "chunk_boundary_integrity": 0.9988,
+  "p50_ms": 21390.66,
+  "p95_ms": 99976.06,
+  "details": [
+    {
+      "ticker": "NVDA",
+      "trial": 1,
+      "latency_ms": 48589.61,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "FAIL",
+      "claims": 0,
+      "stage_ms": {
+        "retrieval": 2638.67,
+        "guardrails": 10261.88,
+        "cache": 181.93,
+        "synthesis": 2.68,
+        "verification": 34381.2
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 2,
+      "latency_ms": 99976.06,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "FAIL",
+      "claims": 0,
+      "stage_ms": {
+        "retrieval": 1155.54,
+        "guardrails": 10414.79,
+        "cache": 162.37,
+        "synthesis": 4.69,
+        "verification": 87063.82
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 3,
+      "latency_ms": 22733.6,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 1127.32,
+        "guardrails": 10695.68,
+        "cache": 178.63,
+        "synthesis": 6.43,
+        "verification": 9533.72
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 4,
+      "latency_ms": 21390.66,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 1089.85,
+        "guardrails": 10522.34,
+        "cache": 169.14,
+        "synthesis": 6.47,
+        "verification": 8649.45
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 5,
+      "latency_ms": 23764.4,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 951.43,
+        "guardrails": 9597.61,
+        "cache": 167.53,
+        "synthesis": 6.93,
+        "verification": 11980.77
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 1,
+      "latency_ms": 25107.07,
+      "cache_tier": "MISS",
+      "route_taken": "groq",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 991.35,
+        "guardrails": 9162.19,
+        "cache": 172.63,
+        "synthesis": 1.58,
+        "verification": 13829.33
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 2,
+      "latency_ms": 17754.53,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 954.13,
+        "guardrails": 8986.48,
+        "cache": 160.28,
+        "synthesis": 1.05,
+        "verification": 6696.7
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 3,
+      "latency_ms": 18131.52,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 950.97,
+        "guardrails": 9484.37,
+        "cache": 168.17,
+        "synthesis": 1.37,
+        "verification": 6431.47
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 4,
+      "latency_ms": 19318.46,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 1156.94,
+        "guardrails": 9770.91,
+        "cache": 171.53,
+        "synthesis": 1.08,
+        "verification": 7257.7
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 5,
+      "latency_ms": 17249.99,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "retrieval": 951.1,
+        "guardrails": 10004.69,
+        "cache": 200.1,
+        "synthesis": 1.18,
+        "verification": 5123.44
+      }
+    }
+  ]
+}

@@ -108,6 +108,32 @@ def check_v3_chunk_boundary_integrity(
     return clean, total
 
 
+def load_chunks_and_live_pass_controls(
+    direct_dsn: str,
+    chunk_ids: list[str],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Load chunk texts and cached ``PASS`` claims for offline verifier benchmarking."""
+    chunks_by_id: dict[str, str] = {}
+    live_controls: list[dict[str, Any]] = []
+    with psycopg.connect(direct_dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT chunk_id, content_md FROM gold_filing_chunks WHERE chunk_id = ANY(%s)",
+                (chunk_ids,),
+            )
+            for cid, md in cur.fetchall():
+                chunks_by_id[str(cid)] = str(md)
+            cur.execute("SELECT response_json FROM ops_exact_cache")
+            for (resp,) in cur.fetchall():
+                if not isinstance(resp, dict) or resp.get("verifier_status") != "PASS":
+                    continue
+                for cl in resp.get("claims", []):
+                    cits = [c for c in cl.get("citations", []) if c.get("full_text")]
+                    if cits:
+                        live_controls.append({"statement": cl["statement"], "citations": cits})
+    return chunks_by_id, live_controls
+
+
 def verify_pit_and_indexes_postgres(direct_dsn: str) -> dict[str, object]:
     """Check PIT timestamp integrity, lag stats, and HNSW/GIN index usage."""
     with psycopg.connect(direct_dsn) as conn:

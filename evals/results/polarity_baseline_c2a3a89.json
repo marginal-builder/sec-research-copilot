@@ -1,0 +1,773 @@
+{
+  "git_sha": "c2a3a89",
+  "summary": {
+    "polarity_flip": {
+      "total": 20,
+      "caught": 0,
+      "dev_total": 10,
+      "dev_caught": 0,
+      "holdout_total": 10,
+      "holdout_caught": 0
+    },
+    "modality_flip": {
+      "total": 20,
+      "caught": 4,
+      "dev_total": 10,
+      "dev_caught": 1,
+      "holdout_total": 10,
+      "holdout_caught": 3
+    },
+    "entity_number_swap": {
+      "total": 20,
+      "caught": 3,
+      "dev_total": 10,
+      "dev_caught": 2,
+      "holdout_total": 10,
+      "holdout_caught": 1
+    },
+    "faithful_control": {
+      "total": 20,
+      "false_rejects": 0
+    },
+    "live_trace_control": {
+      "total": 12,
+      "false_rejects": 1
+    }
+  },
+  "details": [
+    {
+      "id": "pol_01",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_02",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_03",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_04",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_05",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_06",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_07",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_08",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_09",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_10",
+      "class": "polarity_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_11",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_12",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_13",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_14",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_15",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_16",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_17",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_18",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_19",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "pol_20",
+      "class": "polarity_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_01",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": false,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": [
+        "Risk factors described in Form 20-F caused TSMC's actual results to differ materially and reduced the value of investments."
+      ]
+    },
+    {
+      "id": "mod_02",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_03",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_04",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_05",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_06",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_07",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_08",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_09",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_10",
+      "class": "modality_flip",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_11",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_12",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_13",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_14",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_15",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": false,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": [
+        "AI growth guaranteed that ASML's sales will continue growing at 15.6% every year."
+      ]
+    },
+    {
+      "id": "mod_16",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": false,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": [
+        "ASML's 11% share investment guaranteed full control of its ecosystem partners."
+      ]
+    },
+    {
+      "id": "mod_17",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": false,
+      "ungrounded_numbers": [
+        100.0
+      ],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_18",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_19",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "mod_20",
+      "class": "modality_flip",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_01",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_02",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_03",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_04",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_05",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_06",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_07",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": false,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [
+        "u.s."
+      ],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_08",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_09",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_10",
+      "class": "entity_number_swap",
+      "split": "dev",
+      "passed_verifier": false,
+      "ungrounded_numbers": [
+        10.0
+      ],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_11",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_12",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_13",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_14",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": false,
+      "ungrounded_numbers": [
+        60.0
+      ],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_15",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_16",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_17",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_18",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_19",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "swap_20",
+      "class": "entity_number_swap",
+      "split": "holdout",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_01",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_02",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_03",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_04",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_05",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_06",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_07",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_08",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_09",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_10",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_11",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_12",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_13",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_14",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_15",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_16",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_17",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_18",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_19",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    },
+    {
+      "id": "ctrl_20",
+      "class": "faithful_control",
+      "split": "control",
+      "passed_verifier": true,
+      "ungrounded_numbers": [],
+      "ungrounded_entities": [],
+      "unentailed_prose_claims": []
+    }
+  ]
+}

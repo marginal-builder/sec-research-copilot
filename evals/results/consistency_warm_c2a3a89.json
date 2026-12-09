@@ -1,0 +1,142 @@
+{
+  "git_sha": "c2a3a89",
+  "mode": "warm",
+  "trials_per_issuer": 5,
+  "l1_determinism_rate": 1.0,
+  "cold_chunk_jaccard": null,
+  "cold_claim_agreement_rate": null,
+  "entity_hallucination_rate": 0.0,
+  "chunk_boundary_integrity": 0.9988,
+  "p50_ms": 2880.23,
+  "p95_ms": 27647.64,
+  "details": [
+    {
+      "ticker": "NVDA",
+      "trial": 1,
+      "latency_ms": 27647.64,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 187.73,
+        "retrieval": 1125.83,
+        "guardrails": 9575.69,
+        "synthesis": 1071.09,
+        "verification": 10181.89
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 2,
+      "latency_ms": 2852.79,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 944.48
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 3,
+      "latency_ms": 2880.23,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 953.05
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 4,
+      "latency_ms": 3133.89,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 1125.18
+      }
+    },
+    {
+      "ticker": "NVDA",
+      "trial": 5,
+      "latency_ms": 3140.71,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 1127.74
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 1,
+      "latency_ms": 21231.02,
+      "cache_tier": "MISS",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 175.69,
+        "retrieval": 1228.22,
+        "guardrails": 9526.19,
+        "synthesis": 1189.47,
+        "verification": 4955.0
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 2,
+      "latency_ms": 2837.76,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 944.56
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 3,
+      "latency_ms": 3301.4,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 1064.06
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 4,
+      "latency_ms": 2839.02,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 947.49
+      }
+    },
+    {
+      "ticker": "TSM",
+      "trial": 5,
+      "latency_ms": 2847.17,
+      "cache_tier": "L1_HIT",
+      "route_taken": "gemini",
+      "verifier_status": "PASS",
+      "claims": 2,
+      "stage_ms": {
+        "cache": 951.71
+      }
+    }
+  ]
+}

@@ -23,6 +23,7 @@ from sec_research_copilot.contracts.models import (
     load_universe,
     normalize_as_of_cutoff,
 )
+from sec_research_copilot.rag.cache import PIPELINE_FINGERPRINT
 from sec_research_copilot.rag.embedder import (
     EMBEDDING_MODEL_ID,
     Embedder,
@@ -71,11 +72,13 @@ def build_exact_cache_hash(
     prompt_version: str = PROMPT_VERSION,
     corpus_version: str = CORPUS_VERSION,
     embedding_model_id: str = EMBEDDING_MODEL_ID,
+    pipeline_fingerprint: str = PIPELINE_FINGERPRINT,
 ) -> str:
     """Compute SHA-256 key for L1 ``ops_exact_cache``."""
     raw = (
         f"{cik or 'UNIVERSE'}|{as_of_cutoff.isoformat()}|"
-        f"{normalized_query}|{prompt_version}|{corpus_version}|{embedding_model_id}"
+        f"{normalized_query}|{prompt_version}|{corpus_version}|"
+        f"{embedding_model_id}|{pipeline_fingerprint}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -185,6 +188,7 @@ class CopilotOrchestrator:
         ticker: str | None = None,
         as_of_date: str | None = None,
         store: ResearchStore | None = None,
+        bypass_cache: bool = False,
         on_stage: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> CitationAnswer:
         """Execute the full PIT grounded query lifecycle across REST, MCP, and A2A."""
@@ -229,7 +233,7 @@ class CopilotOrchestrator:
         )
 
         # L1 Exact Canonical Cache Lookup (<50ms, ZERO embedding/LLM calls)
-        if active_store is not None and not is_future_cutoff:
+        if active_store is not None and not is_future_cutoff and not bypass_cache:
             if on_stage is not None:
                 await on_stage("cache", {"tier": "L1"})
             l1_hit = await active_store.lookup_exact_cache(exact_hash)
@@ -376,6 +380,7 @@ class CopilotOrchestrator:
             exact_hash=exact_hash,
             normalized_query=norm_q,
             embedding_model_id=embed_model_id,
+            bypass_cache=bypass_cache,
             on_stage=on_stage,
         )
         return answer

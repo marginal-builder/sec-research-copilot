@@ -245,12 +245,16 @@ def render_index_html() -> str:
                   ? "<span class='badge badge-mod'>Uncovered: " +
                     escapeHtml(parsed.uncovered_facets.join(", ")) + "</span>"
                   : "";
+                const groundTitle = "Numeric, entity, Month YYYY, and lexical-span checks " +
+                  "(not NLI entailment)";
                 let html = "<div class='audit-strip'>" +
                   "<span class='pill' style='margin-bottom:0'>Synthesizer: " +
                   escapeHtml(route) + "</span>" +
                   "<span class='audit-chip'>Retrieval: " + escapeHtml(retMode) + "</span>" +
-                  "<span class='audit-chip'>PIT: " + escapeHtml(cutoffIso) + "</span>" +
-                  "<span class='audit-chip'>Verifier: " + escapeHtml(verStatus) + "</span>" +
+                  "<span class='audit-chip' title='Point-in-time acceptance timestamp cutoff'>" +
+                  "PIT Cutoff: " + escapeHtml(cutoffIso) + " (EOD ET)</span>" +
+                  "<span class='audit-chip' title='" + groundTitle + "'>" +
+                  "Grounding Checks: " + escapeHtml(verStatus) + "</span>" +
                   "<span class='audit-chip'>Cache: " + escapeHtml(cacheStatus) + "</span>" +
                   "<span class='audit-chip'>Trace: " + escapeHtml(traceId) + "</span>" +
                   uncov +

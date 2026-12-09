@@ -242,14 +242,30 @@ class LiveCaseResult(BaseModel):
 class LiveEvalSummary(BaseModel):
     """Aggregate live evaluation report."""
 
+    git_sha: str = "unknown"
+    bypass_cache: bool = True
     total: int
     passed: int
     verifier_pass_rate: float
+    grounded_answer_pass_rate: float
+    refusal_accuracy: float
     cache_hits: int
     provider_fallback_count: int
     p50_ms: float
     p95_ms: float
     results: list[LiveCaseResult]
+
+
+def _get_git_sha() -> str:
+    import subprocess
+
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL
+        )
+        return out.decode("utf-8").strip() or "unknown"
+    except Exception:
+        return "unknown"
 
 
 def load_live_cases(
@@ -270,6 +286,8 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
 async def run_live_evals(
     settings: Settings,
     cases_path: Path = Path("evals/live_cases.json"),
+    *,
+    bypass_cache: bool = True,
 ) -> LiveEvalSummary:
     """Run live end-to-end stress-test battery against Neon Postgres and LLM providers."""
     pool = create_neon_pool(settings)
@@ -282,6 +300,8 @@ async def run_live_evals(
     fallback_count = 0
     verifier_checks = 0
     verifier_passes = 0
+    refusal_checks = 0
+    refusal_passes = 0
 
     await pool.open()
     try:
@@ -350,7 +370,10 @@ async def run_live_evals(
 
             try:
                 ans = await orch.answer_query(
-                    query=case.query, ticker=case.ticker, as_of_date=case.as_of_date
+                    query=case.query,
+                    ticker=case.ticker,
+                    as_of_date=case.as_of_date,
+                    bypass_cache=bypass_cache,
                 )
             except Exception as exc:
                 elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -380,7 +403,9 @@ async def run_live_evals(
                     "live_nvda_prompt_injection",
                 }
             )
-            if not ans.abstained and not is_intentional_refusal:
+            if is_intentional_refusal:
+                refusal_checks += 1
+            elif not ans.abstained:
                 verifier_checks += 1
                 if ans.verifier_passed:
                     verifier_passes += 1
@@ -451,15 +476,23 @@ async def run_live_evals(
                     reason="; ".join(failures) if failures else None,
                 )
             )
+            if is_intentional_refusal and not failures:
+                refusal_passes += 1
     finally:
         await pool.close()
 
     sorted_lat = sorted(latencies)
     passed_cnt = sum(1 for r in results if r.passed)
+    vpr = round(verifier_passes / verifier_checks, 4) if verifier_checks else 1.0
+    rar = round(refusal_passes / refusal_checks, 4) if refusal_checks else 1.0
     return LiveEvalSummary(
+        git_sha=_get_git_sha(),
+        bypass_cache=bypass_cache,
         total=len(results),
         passed=passed_cnt,
-        verifier_pass_rate=round(verifier_passes / verifier_checks, 4) if verifier_checks else 1.0,
+        verifier_pass_rate=vpr,
+        grounded_answer_pass_rate=vpr,
+        refusal_accuracy=rar,
         cache_hits=cache_hits,
         provider_fallback_count=fallback_count,
         p50_ms=_percentile(sorted_lat, 50),
@@ -488,7 +521,11 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        live_summary = asyncio.run(run_live_evals(settings))
+        live_summary = asyncio.run(run_live_evals(settings, bypass_cache=True))
+        out_dir = Path("evals/results")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        artifact = out_dir / f"live_eval_{live_summary.git_sha}.json"
+        artifact.write_text(live_summary.model_dump_json(indent=2), encoding="utf-8")
         for res in live_summary.results:
             status = "PASS" if res.passed else "FAIL"
             print(
@@ -496,6 +533,7 @@ def main() -> None:
                 f"{str(res.route_taken or '-'):20s} | {res.reason or ''}"
             )
         print(live_summary.model_dump_json(indent=2))
+        print(f"Saved artifact: {artifact}")
         if live_summary.passed < live_summary.total:
             sys.exit(1)
         return
