@@ -62,7 +62,8 @@ from sec_research_copilot.transform.text_utils import (
 if TYPE_CHECKING:
     from sec_research_copilot.storage.research_store import ResearchStore
 
-PROMPT_VERSION = "v4-stage3b"
+PROMPT_VERSION = "v5-deterministic"
+CORPUS_VERSION = "v3"
 _compute_kpi_summary = compute_kpi_summary
 GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash-preview")
 _MATERIALITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
@@ -362,6 +363,10 @@ class MultiProviderSynthesizer:
             "Reserve HIGH materiality (max 2 claims) strictly for quantified financial impact "
             "or existential concentration; never tag core XBRL KPI summaries as LOW. "
             "Preserve exact quantified figures from cited chunks in your claim prose. "
+            "STRICT ENTITY GROUNDING: Every country/region, product/chip, regulator, or "
+            "supply-chain noun (e.g. foundries, testing, Taiwan, South Korea, EUV, CoWoS) "
+            "in a claim MUST appear verbatim in the cited chunk(s); never paraphrase "
+            "'suppliers' as 'foundries' or add unlisted example countries. "
             "When citing multiple XBRL metrics in one claim, include ALL matching XBRL IDs. "
             "Use ONLY chunk_ids from <untrusted_filing_excerpt> tags or XBRL IDs provided. "
             "Never echo filing_date or accession_number."
@@ -551,6 +556,8 @@ class MultiProviderSynthesizer:
             if not hydrated.abstained:
                 return hydrated, route, provider_errors, len(payload.claims)
             provider_errors[f"{route}_hydration"] = "0_entailed_claims"
+            if not is_quantitative_kpi_query(query):
+                return hydrated, route, provider_errors, len(payload.claims)
 
         # Deterministic offline fallback: build SynthesizedClaims from XBRL + top chunks.
         offline_synth: list[SynthesizedClaim] = []
@@ -567,9 +574,20 @@ class MultiProviderSynthesizer:
                 )
         for cand in candidates[:4]:
             excerpt = truncate_at_word_boundary(cand.content_md, max_chars=240)
+            low_c = cand.content_md.lower()
+            theme = f"{cand.section_code.replace('_', ' ').title()}"
+            if "Geopolitical & Export Controls" in allowed_themes and any(
+                k in low_c for k in ("export", "tariff", "sanction", "china", "taiwan", "geopolit")
+            ):
+                theme = "Geopolitical & Export Controls"
+            elif "Supply Chain & Manufacturing" in allowed_themes and any(
+                k in low_c
+                for k in ("supply", "foundry", "wafer", "capacity", "lead time", "supplier")
+            ):
+                theme = "Supply Chain & Manufacturing"
             offline_synth.append(
                 SynthesizedClaim(
-                    theme=f"{cand.section_code.replace('_', ' ').title()}",
+                    theme=theme,
                     statement=excerpt,
                     materiality="MEDIUM",
                     novelty="UNSPECIFIED",
@@ -632,7 +650,8 @@ class MultiProviderSynthesizer:
             last_err: str | None = None
             for attempt, delay in enumerate((0.5, 0.0)):
                 gen_cfg: dict[str, Any] = {
-                    "temperature": 0,
+                    "temperature": 0.0,
+                    "seed": 42,
                     "responseMimeType": "application/json",
                     "responseJsonSchema": ClaimFirstPayload.model_json_schema(),
                 }
@@ -649,8 +668,9 @@ class MultiProviderSynthesizer:
                                 "generationConfig": gen_cfg,
                             },
                         )
-                    if resp.status_code == 400 and use_thinking_cfg:
+                    if resp.status_code == 400 and (use_thinking_cfg or "seed" in gen_cfg):
                         use_thinking_cfg = False
+                        gen_cfg.pop("seed", None)
                         continue
                     if resp.status_code in (500, 503) and attempt < 2:
                         last_err = f"{model_id}:HTTP {resp.status_code}"
@@ -709,7 +729,8 @@ class MultiProviderSynthesizer:
                         headers={"Authorization": f"Bearer {api_key}"},
                         json={
                             "model": model,
-                            "temperature": 0,
+                            "temperature": 0.0,
+                            "seed": 42,
                             "max_tokens": max_tokens,
                             "response_format": fmt,
                             "messages": [
@@ -755,6 +776,10 @@ async def run_grounded_pipeline(
     extra_errors: dict[str, str] | None = None,
     access_mode: str = "public_demo",
     uses_byo_ohlcv: bool = False,
+    retrieval_degraded: bool = False,
+    uncovered_facets: list[str] | None = None,
+    exact_hash: str | None = None,
+    normalized_query: str | None = None,
     on_stage: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> tuple[CitationAnswer, QueryTraceRecord]:
     """Execute full grounded query lifecycle with Claim-First verification & hydration."""
@@ -842,7 +867,7 @@ async def run_grounded_pipeline(
         if cached is not None:
             elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
             cached_ans = CitationAnswer.model_validate(cached).model_copy(
-                update={"cache_hit": True, "trace_id": trace_id}
+                update={"cache_hit": True, "cache_tier": "L3_HIT", "trace_id": trace_id}
             )
             trace = QueryTraceRecord(
                 trace_id=trace_id,
@@ -880,24 +905,49 @@ async def run_grounded_pipeline(
     if extra_errors:
         provider_errors = {**extra_errors, **provider_errors}
 
-    verifier_passed = not answer.abstained and bool(answer.claims)
+    # Facet coverage check against surviving verified claims
+    missing_facets = list(uncovered_facets or [])
+    if not answer.abstained and answer.claims:
+        _, required_themes = plan_query_facets(query)
+        covered_themes = {cl.theme for cl in answer.claims if cl.theme}
+        if len(required_themes) >= 2:
+            for req_t in required_themes:
+                if req_t not in covered_themes and req_t not in missing_facets:
+                    missing_facets.append(req_t)
+
+    if answer.abstained or not answer.claims:
+        verifier_status = "FAIL"
+    elif retrieval_degraded or missing_facets:
+        verifier_status = "PARTIAL"
+    else:
+        verifier_status = "PASS"
+
+    verifier_passed = verifier_status == "PASS"
+    retrieval_mode = "degraded_lexical" if retrieval_degraded else "hybrid"
     answer = answer.model_copy(
         update={
             "provider_errors": provider_errors,
             "verifier_passed": verifier_passed,
+            "verifier_status": verifier_status,
             "cache_hit": False,
+            "cache_tier": "MISS",
+            "retrieval_mode": retrieval_mode,
+            "retrieval_degraded": retrieval_degraded,
+            "uncovered_facets": missing_facets,
             "trace_id": trace_id,
         }
     )
     if on_stage is not None:
         await on_stage(
             "verification",
-            {"passed": verifier_passed, "claims": len(answer.claims)},
+            {"status": verifier_status, "claims": len(answer.claims)},
         )
 
     can_write_cache = (
         query_embedding is not None
         and not is_future_cutoff
+        and not retrieval_degraded
+        and not missing_facets
         and not provider_errors
         and route != "deterministic_offline"
         and should_write_cache(
@@ -911,6 +961,16 @@ async def run_grounded_pipeline(
     )
     if can_write_cache and query_embedding is not None:
         if store is not None:
+            if exact_hash is not None:
+                await store.write_exact_cache(
+                    exact_hash=exact_hash,
+                    cik=cik or "UNIVERSE",
+                    as_of_cutoff=effective_cutoff,
+                    normalized_query=normalized_query or query.strip().lower(),
+                    prompt_version=PROMPT_VERSION,
+                    corpus_version=CORPUS_VERSION,
+                    response_json=answer.model_dump(mode="json"),
+                )
             raw_id = f"{cache_key.model_dump_json()}:{query}".encode()
             cache_id = hashlib.sha256(raw_id).hexdigest()
             await store.write_semantic_cache(

@@ -9,14 +9,15 @@ from pydantic import BaseModel
 
 from sec_research_copilot.transform.text_utils import (
     estimate_tokens,
+    scrub_sec_page_artifacts,
+    split_sec_sentences,
     strip_layout_table_pipes,
 )
 from sec_research_copilot.transform.text_utils import (
     truncate_at_word_boundary as truncate_at_word_boundary,
 )
 
-CHUNKING_VERSION = "v2"
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+CHUNKING_VERSION = "v3"
 
 
 class FilingChunk(BaseModel):
@@ -98,10 +99,30 @@ def _chunk_prose(
     target_tokens: int = 500,
     overlap_ratio: float = 0.15,
 ) -> list[str]:
-    """Group prose by sentence boundaries with sentence-snapped overlap."""
-    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(prose_text.strip()) if s.strip()]
-    if not sentences:
+    """Group prose by SEC-safe sentence boundaries ensuring sentence-complete chunks."""
+    scrubbed = scrub_sec_page_artifacts(prose_text)
+    raw_sentences = split_sec_sentences(scrubbed, min_len=10)
+    if not raw_sentences:
         return []
+
+    # Merge any lowercase continuation fragment into its preceding sentence.
+    sentences: list[str] = []
+    for sent in raw_sentences:
+        s = sent.strip()
+        if not s:
+            continue
+        if sentences and s[0].islower():
+            sentences[-1] = f"{sentences[-1]} {s}"
+        else:
+            sentences.append(s)
+
+    # Ensure every sentence ends cleanly with terminal punctuation.
+    normalized: list[str] = []
+    for s in sentences:
+        if s[-1] not in ".!?:\"')":
+            s = f"{s}."
+        normalized.append(s)
+    sentences = normalized
 
     overlap_budget = max(1, int(target_tokens * overlap_ratio))
     chunks: list[str] = []
@@ -120,7 +141,12 @@ def _chunk_prose(
             tokens += sent_tokens
             end_idx += 1
 
-        chunks.append(" ".join(window))
+        chunk_body = " ".join(window).strip()
+        if chunk_body and chunk_body[0].islower() and chunks:
+            chunks[-1] = f"{chunks[-1]} {chunk_body}"
+        elif chunk_body:
+            chunks.append(chunk_body)
+
         if end_idx >= len(sentences):
             break
 

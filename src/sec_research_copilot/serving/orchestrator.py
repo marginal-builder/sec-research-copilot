@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +15,7 @@ import httpx
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.contracts.models import (
     CitationAnswer,
+    QueryTraceRecord,
     RiskDiffItem,
     RiskDiffMode,
     RiskDiffReport,
@@ -21,6 +24,7 @@ from sec_research_copilot.contracts.models import (
     normalize_as_of_cutoff,
 )
 from sec_research_copilot.rag.embedder import (
+    EMBEDDING_MODEL_ID,
     EmbeddingQuotaExhaustedError,
     GeminiEmbedder,
 )
@@ -31,11 +35,15 @@ from sec_research_copilot.rag.guardrails import (
 from sec_research_copilot.rag.retrieval import (
     CloudflareReranker,
     RetrievalCandidate,
+    deduplicate_vintage_chunks,
     fts_only_search_store,
     hybrid_search_store,
     is_quantitative_kpi_query,
+    plan_query_facets,
 )
 from sec_research_copilot.rag.synthesizer import (
+    CORPUS_VERSION,
+    PROMPT_VERSION,
     MultiProviderSynthesizer,
     run_grounded_pipeline,
 )
@@ -46,6 +54,59 @@ from sec_research_copilot.serving.graph_service import (
 
 if TYPE_CHECKING:
     from sec_research_copilot.storage.research_store import ResearchStore
+
+
+def normalize_query_text(query: str) -> str:
+    """Normalize query text for deterministic L1/L2 cache keys."""
+    return " ".join(query.strip().lower().split())
+
+
+def build_exact_cache_hash(
+    *,
+    cik: str | None,
+    as_of_cutoff: datetime,
+    normalized_query: str,
+    prompt_version: str = PROMPT_VERSION,
+    corpus_version: str = CORPUS_VERSION,
+) -> str:
+    """Compute SHA-256 key for L1 ``ops_exact_cache``."""
+    raw = (
+        f"{cik or 'UNIVERSE'}|{as_of_cutoff.isoformat()}|"
+        f"{normalized_query}|{prompt_version}|{corpus_version}"
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _facet_keywords(theme: str) -> tuple[str, ...]:
+    if "Geopolitical" in theme:
+        return (
+            "export",
+            "control",
+            "tariff",
+            "sanction",
+            "china",
+            "taiwan",
+            "geopolit",
+            "d:5",
+            "usg",
+        )
+    if "Supply Chain" in theme:
+        return (
+            "supply",
+            "foundry",
+            "foundries",
+            "wafer",
+            "capacity",
+            "shortage",
+            "supplier",
+            "lead time",
+        )
+    return ("revenue", "margin", "capex", "inventory", "income")
+
+
+def _chunk_matches_facet(cand: RetrievalCandidate, theme: str) -> bool:
+    low = cand.content_md.lower()
+    return any(kw in low for kw in _facet_keywords(theme))
 
 
 class UnknownTickerError(ValueError):
@@ -137,15 +198,54 @@ class CopilotOrchestrator:
                 verifier_passed=False,
             )
         active_store = store or self._store
-        effective_cutoff = cutoff or datetime.now(tz=UTC)
+        now_utc = datetime.now(tz=UTC)
+        effective_cutoff = cutoff or now_utc
+        is_future_cutoff = effective_cutoff > now_utc
         issuer: UniverseIssuer | None = None
         if ticker:
             issuer = await self.resolve_issuer_at_cutoff(
                 ticker, effective_cutoff, store=active_store
             )
 
+        norm_q = normalize_query_text(query)
+        q_hash = hashlib.sha256(norm_q.encode("utf-8")).hexdigest()
+        exact_hash = build_exact_cache_hash(
+            cik=issuer.cik if issuer else None,
+            as_of_cutoff=effective_cutoff,
+            normalized_query=norm_q,
+        )
+
+        # L1 Exact Canonical Cache Lookup (<50ms, ZERO embedding/LLM calls)
+        if active_store is not None and not is_future_cutoff:
+            if on_stage is not None:
+                await on_stage("cache", {"tier": "L1"})
+            l1_hit = await active_store.lookup_exact_cache(exact_hash)
+            if l1_hit is not None:
+                trace_id = f"tr_{int(time.time() * 1000)}"
+                cached_ans = CitationAnswer.model_validate(l1_hit).model_copy(
+                    update={
+                        "cache_hit": True,
+                        "cache_tier": "L1_HIT",
+                        "trace_id": trace_id,
+                    }
+                )
+                await active_store.record_query_trace(
+                    QueryTraceRecord(
+                        trace_id=trace_id,
+                        query_text=query,
+                        as_of_cutoff=cutoff,
+                        route_taken="l1_exact_cache",
+                        cache_hit=True,
+                        verified_claims_count=len(cached_ans.claims),
+                        latency_ms=1.0,
+                    )
+                )
+                return cached_ans
+
         candidates: list[RetrievalCandidate] = []
         reranker_skipped = False
+        retrieval_degraded = False
+        uncovered_facets: list[str] = []
         query_embedding: list[float] | None = None
         fundamentals: list[dict[str, Any]] = []
         risk_diffs: list[dict[str, Any]] = []
@@ -170,41 +270,45 @@ class CopilotOrchestrator:
 
             domicile = issuer.domicile_country if issuer else None
             role = issuer.sector_role if issuer else None
+            serving_key = self._settings.serving_gemini_api_key or self._settings.gemini_api_key
             embedder = self._embedder or (
-                GeminiEmbedder(self._settings.gemini_api_key)
-                if self._settings.gemini_api_key
-                else None
+                GeminiEmbedder(serving_key) if serving_key else None
             )
-            if embedder is not None:
+
+            # L2 Persistent Query-Embedding Cache Lookup -> Embed only on miss
+            query_embedding = await active_store.lookup_query_embedding(
+                query_hash=q_hash, embed_model_version=EMBEDDING_MODEL_ID
+            )
+            if query_embedding is None and embedder is not None:
                 try:
                     query_embedding = await embedder.embed_query(query)
-                    ret = await hybrid_search_store(
-                        active_store,
-                        query_text=query,
-                        query_embedding=query_embedding,
-                        as_of_cutoff=effective_cutoff,
-                        cik=issuer.cik if issuer else None,
-                        domicile_country=domicile,
-                        sector_role=role,
-                        prefer_section=prefer_section,
-                        reranker=self._reranker,
+                    await active_store.write_query_embedding(
+                        query_hash=q_hash,
+                        embed_model_version=EMBEDDING_MODEL_ID,
+                        normalized_query=norm_q,
+                        embedding=query_embedding,
                     )
-                    candidates = ret.chunks
-                    reranker_skipped = ret.reranker_skipped
                 except (httpx.HTTPError, EmbeddingQuotaExhaustedError) as exc:
                     extra_errors["embedder"] = type(exc).__name__
-                    ret = await fts_only_search_store(
-                        active_store,
-                        query_text=query,
-                        as_of_cutoff=effective_cutoff,
-                        cik=issuer.cik if issuer else None,
-                        domicile_country=domicile,
-                        sector_role=role,
-                        prefer_section=prefer_section,
-                    )
-                    candidates = ret.chunks
-                    reranker_skipped = True
+                    retrieval_degraded = True
+
+            if query_embedding is not None:
+                ret = await hybrid_search_store(
+                    active_store,
+                    query_text=query,
+                    query_embedding=query_embedding,
+                    as_of_cutoff=effective_cutoff,
+                    cik=issuer.cik if issuer else None,
+                    domicile_country=domicile,
+                    sector_role=role,
+                    prefer_section=prefer_section,
+                    reranker=self._reranker,
+                )
+                candidates = ret.chunks
+                reranker_skipped = ret.reranker_skipped
             else:
+                if embedder is None:
+                    retrieval_degraded = True
                 ret = await fts_only_search_store(
                     active_store,
                     query_text=query,
@@ -216,6 +320,31 @@ class CopilotOrchestrator:
                 )
                 candidates = ret.chunks
                 reranker_skipped = True
+
+            # Facet Coverage Gate: recover missing facets via targeted lexical pass
+            sub_qs, required_themes = plan_query_facets(
+                query, domicile_country=domicile, sector_role=role
+            )
+            if len(required_themes) >= 2:
+                for idx_t, theme in enumerate(required_themes):
+                    if any(_chunk_matches_facet(c, theme) for c in candidates):
+                        continue
+                    facet_q = sub_qs[min(idx_t + 1, len(sub_qs) - 1)] if len(sub_qs) > 1 else query
+                    extra_ret = await fts_only_search_store(
+                        active_store,
+                        query_text=facet_q,
+                        as_of_cutoff=effective_cutoff,
+                        cik=issuer.cik if issuer else None,
+                        domicile_country=domicile,
+                        sector_role=role,
+                        top_k=4,
+                    )
+                    existing_ids = {c.chunk_id for c in candidates}
+                    added = [c for c in extra_ret.chunks if c.chunk_id not in existing_ids]
+                    if added:
+                        candidates = deduplicate_vintage_chunks([*candidates, *added])[:10]
+                    if not any(_chunk_matches_facet(c, theme) for c in candidates):
+                        uncovered_facets.append(theme)
 
         answer, _trace = await run_grounded_pipeline(
             query=query,
@@ -232,9 +361,24 @@ class CopilotOrchestrator:
             query_embedding=query_embedding,
             reranker_skipped=reranker_skipped,
             extra_errors=extra_errors,
+            retrieval_degraded=retrieval_degraded,
+            uncovered_facets=uncovered_facets,
+            exact_hash=exact_hash,
+            normalized_query=norm_q,
             on_stage=on_stage,
         )
         return answer
+
+    async def get_trace(
+        self,
+        trace_id: str,
+        store: ResearchStore | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch persisted telemetry trace by ``trace_id`` from ``ResearchStore``."""
+        active_store = store or self._store
+        if active_store is None:
+            return None
+        return await active_store.get_query_trace(trace_id)
 
     async def get_shocks(
         self,

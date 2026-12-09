@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     direct_database_url: str | None = None
 
     gemini_api_key: str | None = None
+    serving_gemini_api_key: str | None = None
     groq_api_key: str | None = None
     cloudflare_account_id: str | None = None
     cloudflare_api_token: str | None = None

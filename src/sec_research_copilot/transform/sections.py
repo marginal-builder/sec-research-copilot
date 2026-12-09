@@ -9,7 +9,7 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
-from sec_research_copilot.transform.text_utils import strip_layout_table_pipes
+from sec_research_copilot.transform.text_utils import scrub_sec_page_artifacts
 
 FALLBACK_PARSER_VERSION = "fallback_html:v2"
 
@@ -131,7 +131,7 @@ class _HtmlToMarkdownParser(HTMLParser):
         raw = "".join(self._out)
         # Normalize Unicode thin/non-breaking/zero-width spaces from SEC iXBRL HTML
         normalized = re.sub(r"[\u00a0\u2000-\u200b\ufeff]", " ", raw)
-        return re.sub(r"\n{3,}", "\n\n", normalized).strip()
+        return scrub_sec_page_artifacts(normalized)
 
 
 def html_to_markdown(html_text: str) -> str:
@@ -254,10 +254,10 @@ class FallbackHtmlFilingParser:
 
 
 def _clean_edgartools_markdown(md_text: str) -> str:
-    """Normalize edgartools Markdown escapes, layout-table pipes, and blank lines."""
+    """Normalize edgartools Markdown escapes, SEC page artifacts, and blank lines."""
     cleaned = md_text.replace("\\-", "-").replace("\\.", ".")
     cleaned = re.sub(r"[\u00a0\u2000-\u200b\ufeff]", " ", cleaned)
-    return strip_layout_table_pipes(cleaned)
+    return scrub_sec_page_artifacts(cleaned)
 
 
 def _match_edgartools_section(

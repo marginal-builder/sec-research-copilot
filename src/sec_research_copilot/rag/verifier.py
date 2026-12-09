@@ -67,6 +67,63 @@ class VerificationResult(BaseModel):
     invalid_chunk_ids: list[str] = []
     ungrounded_numbers: list[float] = []
     unentailed_xbrl_claims: list[str] = []
+    ungrounded_entities: list[str] = []
+    unentailed_prose_claims: list[str] = []
+
+
+_ENTITY_CANONICAL_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("taiwan", "r.o.c.", "roc"),
+    ("south korea", "korea"),
+    ("china", "prc", "people's republic of china", "mainland china"),
+    ("european union", "eu"),
+    ("united kingdom", "uk", "u.k."),
+    ("united states", "usg", "u.s. government", "u.s."),
+    ("japan",),
+    ("hong kong",),
+    ("macau",),
+    ("country group d:5", "country group d5", "d:5", "d5"),
+    ("netherlands", "dutch"),
+    ("arizona",),
+    ("h200",),
+    ("h20",),
+    ("blackwell",),
+    ("hopper",),
+    ("geforce",),
+    ("export administration regulations", "ear"),
+    ("bureau of industry and security", "bis"),
+    ("foundries", "foundry"),
+    ("extreme ultraviolet", "euv"),
+    ("cowos",),
+    ("testing", "test"),
+    ("wafers", "wafer"),
+    ("packaging",),
+)
+
+_BOILERPLATE_LEAD_RE = re.compile(
+    r"(?i)^(all of these factors|factors that have caused|for a discussion of|"
+    r"see also item|as a result, our)"
+)
+
+
+def extract_ungrounded_entities(statement: str, cited_text: str) -> list[str]:
+    """Return regions, products, regulators, or supply-chain nouns missing from ``cited_text``."""
+    stmt_lower = " ".join(statement.lower().split())
+    cited_lower = " ".join(cited_text.lower().split())
+    missing: list[str] = []
+    for group in _ENTITY_CANONICAL_GROUPS:
+        mentioned: str | None = None
+        for term in group:
+            if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", stmt_lower):
+                mentioned = term
+                break
+        if mentioned is None:
+            continue
+        if not any(
+            re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", cited_lower)
+            for alias in group
+        ):
+            missing.append(mentioned)
+    return missing
 
 
 def is_xbrl_citation_id(chunk_id: str) -> bool:
@@ -163,6 +220,8 @@ def extract_best_supporting_span(
         precision = overlap / len(sent_tokens)
         jaccard = overlap / len(stmt_tokens | sent_tokens)
         score = 0.45 * recall + 0.35 * precision + 0.20 * jaccard
+        if _BOILERPLATE_LEAD_RE.match(sent.strip()):
+            score *= 0.45
         if score > best_score:
             best_score = score
             best_sent = sent
@@ -296,6 +355,8 @@ def verify_citation_answer(
 
     ungrounded: list[float] = []
     unentailed_xbrl: list[str] = []
+    ungrounded_entities: list[str] = []
+    unentailed_prose: list[str] = []
     xbrl_metrics_in_pool = {
         cid.split("#XBRL#", 1)[1]: cid
         for cid in retrieved_chunks_by_id
@@ -304,18 +365,20 @@ def verify_citation_answer(
 
     for claim in answer.claims:
         has_prose_cit = False
+        prose_entailed = False
         xbrl_entailed = False
         cited_xbrl_metrics: set[str] = set()
+        cited_texts: list[str] = []
         for cit in claim.citations:
             if cit.chunk_id not in retrieved_chunks_by_id:
                 invalid_cids.append(cit.chunk_id)
                 continue
+            chunk_body = retrieved_chunks_by_id[cit.chunk_id]
+            cited_texts.append(chunk_body)
             if is_xbrl_citation_id(cit.chunk_id):
                 metric = cit.chunk_id.split("#XBRL#", 1)[1]
                 cited_xbrl_metrics.add(metric)
-                if claim_entailed_by_xbrl(
-                    claim.statement, retrieved_chunks_by_id[cit.chunk_id]
-                ):
+                if claim_entailed_by_xbrl(claim.statement, chunk_body):
                     xbrl_entailed = True
                 if (
                     requested_fiscal_period
@@ -326,9 +389,17 @@ def verify_citation_answer(
                     unentailed_xbrl.append(claim.statement)
             else:
                 has_prose_cit = True
+                if extract_best_supporting_span(claim.statement, chunk_body)[2]:
+                    prose_entailed = True
 
+        if claim.citations and has_prose_cit and not prose_entailed:
+            unentailed_prose.append(claim.statement)
         if claim.citations and not has_prose_cit and not xbrl_entailed:
             unentailed_xbrl.append(claim.statement)
+        if cited_texts and has_prose_cit:
+            ungrounded_entities.extend(
+                extract_ungrounded_entities(claim.statement, "\n".join(cited_texts))
+            )
 
         # If a claim cites XBRL and names multiple XBRL metrics with numbers, require all of them.
         if cited_xbrl_metrics and not has_prose_cit:
@@ -358,8 +429,16 @@ def verify_citation_answer(
                 ungrounded.append(num.value)
 
     return VerificationResult(
-        passed=not invalid_cids and not ungrounded and not unentailed_xbrl,
+        passed=(
+            not invalid_cids
+            and not ungrounded
+            and not unentailed_xbrl
+            and not ungrounded_entities
+            and not unentailed_prose
+        ),
         invalid_chunk_ids=invalid_cids,
         ungrounded_numbers=ungrounded,
         unentailed_xbrl_claims=unentailed_xbrl,
+        ungrounded_entities=ungrounded_entities,
+        unentailed_prose_claims=unentailed_prose,
     )

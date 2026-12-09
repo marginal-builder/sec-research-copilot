@@ -115,13 +115,19 @@ def _extract_a2a_routing(
     return ticker, as_of_date, skill or "sec-pit-research", max_hops
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    store: ResearchStore | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI application."""
     cfg = settings or Settings()
     flag_counts_by_day: dict[str, int] = {}
-    pool = create_neon_pool(cfg)
-    store: ResearchStore | None = PostgresResearchStore(pool) if pool is not None else None
-    orchestrator = CopilotOrchestrator(settings=cfg, store=store)
+    pool = create_neon_pool(cfg) if store is None else None
+    active_store: ResearchStore | None = (
+        store if store is not None else (PostgresResearchStore(pool) if pool is not None else None)
+    )
+    orchestrator = CopilotOrchestrator(settings=cfg, store=active_store)
     mcp = create_mcp_server(orchestrator)
     mcp_http_app = mcp.streamable_http_app(
         streamable_http_path="/",
@@ -159,13 +165,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/readyz")
     async def readyz() -> JSONResponse:
-        if store is None:
+        if active_store is None:
             return JSONResponse(
                 status_code=503,
                 content={"status": "unready", "reason": "database_url not configured"},
             )
         try:
-            await store.ping()
+            await active_store.ping()
             return JSONResponse(status_code=200, content={"status": "ready"})
         except Exception as exc:
             safe = redact_sensitive_text(str(exc))
@@ -329,8 +335,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Rate-limited (<=15/day) and PII/secret-scrubbed HITL answer flagging."""
         today = date.today()
         day_key = today.isoformat()
-        if store is not None:
-            count_or_none = await store.increment_daily_flag(today, max_per_day=15)
+        if active_store is not None:
+            count_or_none = await active_store.increment_daily_flag(today, max_per_day=15)
             if count_or_none is None:
                 raise HTTPException(
                     status_code=429,
@@ -381,6 +387,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "issue_url": issue_url,
             "payload": scrubbed,
         }
+
+    @app.get("/api/v1/traces/{trace_id}")
+    async def get_trace_endpoint(trace_id: str) -> dict[str, object]:
+        trace = await orchestrator.get_trace(trace_id)
+        if trace is None:
+            raise HTTPException(status_code=404, detail=f"Trace '{trace_id}' not found.")
+        return trace
 
     @app.get("/graph/{ticker}")
     @app.get("/api/v1/graph/{ticker}")

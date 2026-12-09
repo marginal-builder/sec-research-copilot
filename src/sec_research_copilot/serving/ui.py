@@ -234,16 +234,24 @@ def render_index_html() -> str:
                 const cutoffIso = parsed.as_of_cutoff
                   ? String(parsed.as_of_cutoff).slice(0, 10)
                   : "Latest";
-                const verStatus = parsed.verifier_passed ? "PASS" : "FAIL";
-                const cacheStatus = parsed.cache_hit ? "HIT" : "MISS";
+                const verStatus = parsed.verifier_status
+                  || (parsed.verifier_passed ? "PASS" : "FAIL");
+                const cacheStatus = parsed.cache_tier || (parsed.cache_hit ? "L3_HIT" : "MISS");
+                const retMode = parsed.retrieval_degraded ? "Degraded: Lexical-Only" : "Hybrid";
                 const traceId = parsed.trace_id || "none";
+                const uncov = (parsed.uncovered_facets && parsed.uncovered_facets.length)
+                  ? "<span class='badge badge-mod'>Uncovered: " +
+                    escapeHtml(parsed.uncovered_facets.join(", ")) + "</span>"
+                  : "";
                 let html = "<div class='audit-strip'>" +
                   "<span class='pill' style='margin-bottom:0'>Synthesizer: " +
-                  escapeHtml(route + errs) + "</span>" +
+                  escapeHtml(route) + "</span>" +
+                  "<span class='audit-chip'>Retrieval: " + escapeHtml(retMode) + "</span>" +
                   "<span class='audit-chip'>PIT: " + escapeHtml(cutoffIso) + "</span>" +
                   "<span class='audit-chip'>Verifier: " + escapeHtml(verStatus) + "</span>" +
                   "<span class='audit-chip'>Cache: " + escapeHtml(cacheStatus) + "</span>" +
                   "<span class='audit-chip'>Trace: " + escapeHtml(traceId) + "</span>" +
+                  uncov +
                   "</div>";
                 const claims = parsed.claims || [];
                 if (claims.length > 0 && !parsed.abstained) {
@@ -309,6 +317,7 @@ def render_index_html() -> str:
                     ? "<details style='margin-top:0.35rem'>" +
                       "<summary class='muted' style='cursor:pointer'>Show full chunk</summary>" +
                       "<pre style='white-space:pre-wrap;font-size:0.8rem;" +
+                      "max-height:240px;overflow-y:auto;" +
                       "background:#f9fafb;padding:0.5rem;border-radius:6px'>" +
                       escapeHtml(c.full_text) + "</pre></details>"
                     : "";

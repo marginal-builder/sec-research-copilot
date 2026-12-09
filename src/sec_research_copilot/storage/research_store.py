@@ -108,6 +108,43 @@ class ResearchStore(Protocol):
     async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
         """Return recent query traces ordered by ``created_at_utc DESC``."""
 
+    async def get_query_trace(self, trace_id: str) -> dict[str, Any] | None:
+        """Return a single query trace by ``trace_id``."""
+
+    async def lookup_exact_cache(self, exact_hash: str) -> dict[str, Any] | None:
+        """L1 exact canonical cache lookup by SHA-256 ``exact_hash``."""
+
+    async def write_exact_cache(
+        self,
+        *,
+        exact_hash: str,
+        cik: str,
+        as_of_cutoff: datetime,
+        normalized_query: str,
+        prompt_version: str,
+        corpus_version: str,
+        response_json: dict[str, Any],
+    ) -> None:
+        """Persist verified response to L1 ``ops_exact_cache``."""
+
+    async def lookup_query_embedding(
+        self,
+        *,
+        query_hash: str,
+        embed_model_version: str,
+    ) -> list[float] | None:
+        """L2 persistent query-embedding lookup."""
+
+    async def write_query_embedding(
+        self,
+        *,
+        query_hash: str,
+        embed_model_version: str,
+        normalized_query: str,
+        embedding: list[float],
+    ) -> None:
+        """Persist query embedding to L2 ``ops_query_embeddings``."""
+
     async def get_supply_chain_subgraph(
         self,
         *,
@@ -464,6 +501,108 @@ class PostgresResearchStore:
                 rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
+    async def get_query_trace(self, trace_id: str) -> dict[str, Any] | None:
+        sql = """
+            SELECT trace_id, created_at_utc, query_text, as_of_cutoff, route_taken,
+                   reranker_skipped, prompt_guard_degraded, cache_hit, abstained,
+                   raw_claims_count, verified_claims_count, latency_ms, token_count
+            FROM ops_query_traces
+            WHERE trace_id = %s
+            LIMIT 1
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, (trace_id,))
+                row = await cur.fetchone()
+        return dict(row) if row is not None else None
+
+    async def lookup_exact_cache(self, exact_hash: str) -> dict[str, Any] | None:
+        sql = "SELECT response_json FROM ops_exact_cache WHERE exact_hash = %s LIMIT 1"
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, (exact_hash,))
+                row = await cur.fetchone()
+        if row is None:
+            return None
+        payload = row["response_json"]
+        return dict(payload) if isinstance(payload, dict) else json.loads(str(payload))
+
+    async def write_exact_cache(
+        self,
+        *,
+        exact_hash: str,
+        cik: str,
+        as_of_cutoff: datetime,
+        normalized_query: str,
+        prompt_version: str,
+        corpus_version: str,
+        response_json: dict[str, Any],
+    ) -> None:
+        sql = """
+            INSERT INTO ops_exact_cache (
+                exact_hash, cik, as_of_cutoff, normalized_query,
+                prompt_version, corpus_version, response_json
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+            ON CONFLICT (exact_hash) DO NOTHING
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    sql,
+                    (
+                        exact_hash,
+                        cik,
+                        as_of_cutoff,
+                        normalized_query[:500],
+                        prompt_version,
+                        corpus_version,
+                        json.dumps(response_json, default=str),
+                    ),
+                )
+
+    async def lookup_query_embedding(
+        self,
+        *,
+        query_hash: str,
+        embed_model_version: str,
+    ) -> list[float] | None:
+        sql = """
+            SELECT embedding::text AS vec_text
+            FROM ops_query_embeddings
+            WHERE query_hash = %s AND embed_model_version = %s
+            LIMIT 1
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, (query_hash, embed_model_version))
+                row = await cur.fetchone()
+        if row is None or not row.get("vec_text"):
+            return None
+        raw = str(row["vec_text"]).strip("[] ")
+        return [float(x) for x in raw.split(",") if x]
+
+    async def write_query_embedding(
+        self,
+        *,
+        query_hash: str,
+        embed_model_version: str,
+        normalized_query: str,
+        embedding: list[float],
+    ) -> None:
+        vec_literal = "[" + ",".join(f"{x:.8f}" for x in embedding) + "]"
+        sql = """
+            INSERT INTO ops_query_embeddings (
+                query_hash, embed_model_version, normalized_query, embedding
+            ) VALUES (%s, %s, %s, %s::halfvec)
+            ON CONFLICT (query_hash, embed_model_version) DO NOTHING
+        """
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    sql,
+                    (query_hash, embed_model_version, normalized_query[:500], vec_literal),
+                )
+
     async def get_supply_chain_subgraph(
         self,
         *,
@@ -573,6 +712,8 @@ class InMemoryResearchStore:
     semantic_cache: list[dict[str, Any]] = field(default_factory=list)
     traces: list[QueryTraceRecord] = field(default_factory=list)
     supply_chain_edges: list[SupplyChainEdge] = field(default_factory=list)
+    exact_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+    query_embeddings: dict[tuple[str, str], list[float]] = field(default_factory=dict)
 
     async def ping(self) -> None:
         return None
@@ -774,6 +915,50 @@ class InMemoryResearchStore:
 
     async def list_recent_traces(self, *, limit: int = 20) -> list[dict[str, Any]]:
         return [t.model_dump(mode="json") for t in reversed(self.traces[-limit:])]
+
+    async def get_query_trace(self, trace_id: str) -> dict[str, Any] | None:
+        for t in reversed(self.traces):
+            if t.trace_id == trace_id:
+                return t.model_dump(mode="json")
+        return None
+
+    async def lookup_exact_cache(self, exact_hash: str) -> dict[str, Any] | None:
+        hit = self.exact_cache.get(exact_hash)
+        return dict(hit) if hit is not None else None
+
+    async def write_exact_cache(
+        self,
+        *,
+        exact_hash: str,
+        cik: str,
+        as_of_cutoff: datetime,
+        normalized_query: str,
+        prompt_version: str,
+        corpus_version: str,
+        response_json: dict[str, Any],
+    ) -> None:
+        _ = (cik, as_of_cutoff, normalized_query, prompt_version, corpus_version)
+        self.exact_cache.setdefault(exact_hash, dict(response_json))
+
+    async def lookup_query_embedding(
+        self,
+        *,
+        query_hash: str,
+        embed_model_version: str,
+    ) -> list[float] | None:
+        vec = self.query_embeddings.get((query_hash, embed_model_version))
+        return list(vec) if vec is not None else None
+
+    async def write_query_embedding(
+        self,
+        *,
+        query_hash: str,
+        embed_model_version: str,
+        normalized_query: str,
+        embedding: list[float],
+    ) -> None:
+        _ = normalized_query
+        self.query_embeddings.setdefault((query_hash, embed_model_version), list(embedding))
 
     async def get_supply_chain_subgraph(
         self,

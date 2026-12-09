@@ -7,7 +7,7 @@ import re
 
 _ABBR_DOT_RE = re.compile(r"(?i)\b(U\.S|U\.K|Inc|Corp|Co|Ltd|N\.V|No|e\.g|i\.e)\.")
 _EMPTY_PIPE_ROW_RE = re.compile(r"(?m)^\s*\|(?:\s*\|)+\s*$")
-_LEADING_PIPES_RE = re.compile(r"(?m)^\s*\|+\s*")
+_LEADING_PIPES_RE = re.compile(r"(?m)^\s*\|{2,}\s*")
 _INLINE_PIPES_RE = re.compile(r"\s*\|\|\s*")
 
 
@@ -24,6 +24,16 @@ def strip_layout_table_pipes(text: str) -> str:
     cleaned = _EMPTY_PIPE_ROW_RE.sub("", text)
     cleaned = _LEADING_PIPES_RE.sub("", cleaned)
     cleaned = _INLINE_PIPES_RE.sub(" ", cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def scrub_sec_page_artifacts(text: str) -> str:
+    """Scrub SEC HTML page-break numbers, TOC footers, pipes, and mid-sentence breaks."""
+    cleaned = strip_layout_table_pipes(text)
+    cleaned = re.sub(r"\s+\b\d{1,3}\s+(?=[•▪◦●])", " ", cleaned)
+    cleaned = re.sub(r"(?im)^\s*(?:table\s+of\s+contents|\d{1,3})\s*$", "", cleaned)
+    # Heal mid-sentence page breaks where a lowercase word continues on the next line
+    cleaned = re.sub(r"([a-z0-9,;])\s*\n{1,2}\s*([a-z])", r"\1 \2", cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 

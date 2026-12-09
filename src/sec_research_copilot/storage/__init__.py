@@ -3,6 +3,7 @@
 from sec_research_copilot.storage.postgres import (
     apply_migrations,
     check_db_connection,
+    check_v3_chunk_boundary_integrity,
     create_neon_pool,
     load_migration_sql,
     open_warehouse_repository,
@@ -30,6 +31,7 @@ __all__ = [
     "WarehouseRepository",
     "apply_migrations",
     "check_db_connection",
+    "check_v3_chunk_boundary_integrity",
     "create_neon_pool",
     "load_migration_sql",
     "open_warehouse_repository",

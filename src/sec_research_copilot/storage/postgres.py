@@ -76,6 +76,33 @@ def open_warehouse_repository(direct_dsn: str) -> Iterator[PostgresWarehouseRepo
         yield PostgresWarehouseRepository(conn)
 
 
+def check_v3_chunk_boundary_integrity(
+    direct_dsn: str,
+    ciks: tuple[str, ...] = ("0001045810", "0001046179", "0000937966"),
+) -> tuple[int, int]:
+    """Return ``(clean_count, total_count)`` for ``v3`` chunks across ``ciks``."""
+    total = 0
+    clean = 0
+    with psycopg.connect(direct_dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT content_md
+                FROM gold_filing_chunks
+                WHERE chunking_version = 'v3'
+                  AND cik = ANY(%s)
+                """,
+                (list(ciks),),
+            )
+            for (content_md,) in cur.fetchall():
+                total += 1
+                raw = str(content_md)
+                body = raw.split("\n", 1)[1].strip() if "\n" in raw else raw.strip()
+                if body and not body[0].islower() and body[-1] in ".!?:\"')":
+                    clean += 1
+    return clean, total
+
+
 def verify_pit_and_indexes_postgres(direct_dsn: str) -> dict[str, object]:
     """Check PIT timestamp integrity, lag stats, and HNSW/GIN index usage."""
     with psycopg.connect(direct_dsn) as conn:

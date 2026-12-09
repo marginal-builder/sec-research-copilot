@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.rag.retrieval import RetrievalCandidate
 from sec_research_copilot.serving.app import create_app
-from sec_research_copilot.serving.orchestrator import CopilotOrchestrator
 from sec_research_copilot.storage import InMemoryChunkRecord, InMemoryResearchStore
 
 
@@ -134,8 +133,7 @@ def run_in_memory_smoke_test() -> None:
         groq_api_key=None,
         openrouter_api_key=None,
     )
-    app = create_app(cfg)
-    app.state.orchestrator = CopilotOrchestrator(settings=cfg, store=store)
+    app = create_app(cfg, store=store)
     with TestClient(app) as client:
         _assert_endpoints(client, prefix="")
     print("Smoke test PASSED (in-memory)")

@@ -136,7 +136,12 @@ class CitationAnswer(BaseModel):
     route_taken: str | None = None
     provider_errors: dict[str, str] = Field(default_factory=dict)
     verifier_passed: bool = True
+    verifier_status: Literal["PASS", "PARTIAL", "FAIL"] = "PASS"
     cache_hit: bool = False
+    cache_tier: Literal["L1_HIT", "L3_HIT", "MISS"] = "MISS"
+    retrieval_mode: Literal["hybrid", "degraded_lexical", "none"] = "hybrid"
+    retrieval_degraded: bool = False
+    uncovered_facets: list[str] = Field(default_factory=list)
     trace_id: str | None = None
     compliance_notice: str = "Research only, not investment advice."
 
