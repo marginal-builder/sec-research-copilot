@@ -62,7 +62,7 @@ from sec_research_copilot.transform.text_utils import (
 if TYPE_CHECKING:
     from sec_research_copilot.storage.research_store import ResearchStore
 
-PROMPT_VERSION = "v3-claim-first"
+PROMPT_VERSION = "v4-stage3b"
 _compute_kpi_summary = compute_kpi_summary
 GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash-preview")
 _MATERIALITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
@@ -93,8 +93,10 @@ def format_section_label(form_type: str | None, section_code: str | None) -> str
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
 
 
-def strip_json_fences(text: str) -> str:
+def strip_json_fences(text: str | None) -> str:
     """Strip markdown code fences around JSON payloads before Pydantic parsing."""
+    if not text:
+        return "{}"
     cleaned = _JSON_FENCE_RE.sub("", text.strip()).strip()
     start = cleaned.find("{")
     end = cleaned.rfind("}")
@@ -411,11 +413,11 @@ class MultiProviderSynthesizer:
             sys_p, usr_p = self._build_prompts(
                 query=query,
                 candidates=candidates,
-                fundamentals=fundamentals,
-                risk_diffs=risk_diffs,
-                calculator_notes=calculator_notes,
+                fundamentals=fundamentals[:4],
+                risk_diffs=None,
+                calculator_notes=calculator_notes[:600],
                 xbrl_claims=xbrl_claims,
-                token_budget=4_200,
+                token_budget=1_200,
             )
             parsed, err = await self._call_openai_compat(
                 url="https://api.groq.com/openai/v1/chat/completions",
@@ -424,7 +426,7 @@ class MultiProviderSynthesizer:
                 system_prompt=sys_p,
                 user_prompt=usr_p,
                 use_json_schema=True,
-                max_tokens=1800,
+                max_tokens=1200,
             )
             if parsed is not None:
                 return parsed, "groq", provider_errors
@@ -662,7 +664,7 @@ class MultiProviderSynthesizer:
                     loc = ".".join(str(p) for p in exc.errors()[0]["loc"]) if exc.errors() else ""
                     last_err = f"{model_id}:ValidationError:{loc}"
                     break
-                except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+                except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
                     last_err = f"{model_id}:{type(exc).__name__}"
                     break
             if last_err:
@@ -894,6 +896,8 @@ async def run_grounded_pipeline(
     can_write_cache = (
         query_embedding is not None
         and not is_future_cutoff
+        and not provider_errors
+        and route != "deterministic_offline"
         and should_write_cache(
             as_of_cutoff=effective_cutoff,
             latest_indexed_watermark=effective_cutoff,

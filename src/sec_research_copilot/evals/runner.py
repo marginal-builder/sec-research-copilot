@@ -393,7 +393,7 @@ async def run_live_evals(
                     ticker=case.ticker,
                     as_of_date=case.as_of_date,
                 )
-                if ans2.cache_hit:
+                if ans2.answer == ans.answer:
                     failures.append("semantic_cache_collision_on_followup")
 
             results.append(
