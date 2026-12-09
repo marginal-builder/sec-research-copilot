@@ -6,12 +6,12 @@ import argparse
 import asyncio
 
 import httpx
-import psycopg
 
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.ingest.bronze import create_s3_client
 from sec_research_copilot.ingest.edgar import build_edgar_headers
 from sec_research_copilot.ingest.fx import fred_csv_url
+from sec_research_copilot.storage import check_db_connection
 
 
 async def probe_gates(settings: Settings, user_agent: str) -> dict[str, str]:
@@ -93,11 +93,9 @@ async def probe_gates(settings: Settings, user_agent: str) -> dict[str, str]:
             results[label] = "SKIP (DSN unset)"
             continue
         try:
-            with psycopg.connect(dsn, connect_timeout=10) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1")
+            check_db_connection(dsn, timeout_seconds=10)
             results[label] = "OK"
-        except psycopg.Error as exc:
+        except Exception as exc:
             results[label] = f"FAIL ({exc})"
 
     # 8. Neon Object Storage (path-style SigV4)

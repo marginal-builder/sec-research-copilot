@@ -8,7 +8,7 @@ from sec_research_copilot.ingest.bronze import BronzeStore, filing_key, fx_key, 
 from sec_research_copilot.ingest.edgar import merge_submissions_filings
 from sec_research_copilot.ingest.fx import parse_fred_h10_csv
 from sec_research_copilot.ingest.tiingo import parse_tiingo_eod_payload
-from sec_research_copilot.transform.migrations import load_migration_sql
+from sec_research_copilot.storage import load_migration_sql
 from sec_research_copilot.transform.pit import compute_adjusted_shocks, resolve_pit_fundamentals
 from sec_research_copilot.transform.xbrl import extract_silver_xbrl_facts, load_xbrl_crosswalk
 

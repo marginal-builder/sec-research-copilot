@@ -572,33 +572,9 @@ def test_token_packed_embedder_batches_and_quota_checkpoint(monkeypatch) -> None
     except EmbeddingQuotaExhaustedError:
         pass
 
+    from sec_research_copilot.storage import InMemoryWarehouseRepository
+
     # 3. run_unstructured_backfill checkpoints committed sections & pauses on quota exhaustion
-    class FakeCursor:
-        def __init__(self) -> None:
-            self.inserts = 0
-
-        def __enter__(self) -> "FakeCursor":
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def execute(self, sql: str, params: object = None) -> None:
-            return None
-
-        def fetchall(self) -> list[tuple[object, ...]]:
-            return []
-
-        def executemany(self, sql: str, seq: list[object]) -> None:
-            self.inserts += len(seq)
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.cur = FakeCursor()
-
-        def cursor(self) -> FakeCursor:
-            return self.cur
-
     class FakeEmbedder:
         def __init__(self) -> None:
             self.calls = 0
@@ -616,10 +592,10 @@ def test_token_packed_embedder_batches_and_quota_checkpoint(monkeypatch) -> None
         b"</body></html>"
     )
 
-    conn = FakeConn()
+    repo = InMemoryWarehouseRepository()
     res = asyncio.run(
         run_unstructured_backfill(
-            conn=conn,  # type: ignore[arg-type]
+            repo=repo,
             cik="0001045810",
             ticker="NVDA",
             form_type="10-K",
@@ -634,4 +610,4 @@ def test_token_packed_embedder_batches_and_quota_checkpoint(monkeypatch) -> None
     assert res["quota_paused"] == 1
     assert res["remaining_sections"] == 1
     assert res["embedded"] >= 1
-    assert conn.cur.inserts == res["embedded"]
+    assert len(repo.chunks) == res["embedded"]

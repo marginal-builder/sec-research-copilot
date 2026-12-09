@@ -102,19 +102,9 @@ class BronzeStore:
     uploaded_count: int = 0
     skipped_count: int = 0
 
-    def preload_from_db(self, conn: Any) -> None:
-        """Load latest SHA-256 per ``(feed_type, cik)`` from ``ops_bronze_manifest``."""
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT ON (feed_type, cik) feed_type, cik, sha256
-                FROM ops_bronze_manifest
-                ORDER BY feed_type, cik, fetched_at_utc DESC
-                """
-            )
-            for feed_type, cik, digest in cur.fetchall():
-                norm_cik = str(cik).strip() if cik is not None else None
-                self._latest_sha_by_feed[(str(feed_type), norm_cik)] = str(digest).strip()
+    def preload_shas(self, shas: dict[tuple[str, str | None], str]) -> None:
+        """Populate latest SHA-256 per ``(feed_type, cik)`` from storage."""
+        self._latest_sha_by_feed.update(shas)
 
     def put_if_changed(
         self,

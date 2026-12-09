@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
 
 from sec_research_copilot.contracts.config import Settings
 from sec_research_copilot.contracts.models import (
@@ -28,8 +26,8 @@ from sec_research_copilot.rag.guardrails import GroqPromptGuard
 from sec_research_copilot.rag.retrieval import (
     CloudflareReranker,
     RetrievalCandidate,
-    fts_only_search_postgres,
-    hybrid_search_postgres,
+    fts_only_search_store,
+    hybrid_search_store,
 )
 from sec_research_copilot.rag.synthesizer import (
     MultiProviderSynthesizer,
@@ -37,6 +35,9 @@ from sec_research_copilot.rag.synthesizer import (
     is_quantitative_kpi_query,
     run_grounded_pipeline,
 )
+
+if TYPE_CHECKING:
+    from sec_research_copilot.storage.research_store import ResearchStore
 
 
 class UnknownTickerError(ValueError):
@@ -50,9 +51,13 @@ class CopilotOrchestrator:
         self,
         universe_path: Path = Path("config/universe.yaml"),
         settings: Settings | None = None,
+        store: ResearchStore | None = None,
+        embedder: Any | None = None,
     ) -> None:
         self._issuers = load_universe(universe_path)
         self._settings = settings or Settings()
+        self._store = store
+        self._embedder = embedder
         self._by_ticker: dict[str, UniverseIssuer] = {
             issuer.ticker.upper(): issuer for issuer in self._issuers
         }
@@ -88,15 +93,16 @@ class CopilotOrchestrator:
         query: str,
         ticker: str | None = None,
         as_of_date: str | None = None,
-        pool: AsyncConnectionPool[Any] | None = None,
+        store: ResearchStore | None = None,
     ) -> CitationAnswer:
         """Execute the full PIT grounded query lifecycle across REST, MCP, and A2A."""
+        active_store = store or self._store
         cutoff: datetime | None = normalize_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
         issuer: UniverseIssuer | None = None
         if ticker:
             issuer = await self.resolve_issuer_at_cutoff(
-                ticker, effective_cutoff, pool=pool
+                ticker, effective_cutoff, store=active_store
             )
 
         candidates: list[RetrievalCandidate] = []
@@ -107,36 +113,31 @@ class CopilotOrchestrator:
         extra_errors: dict[str, str] = {}
         prefer_section = "MDA" if is_quantitative_kpi_query(query) else None
 
-        if pool is not None:
+        if active_store is not None:
             if issuer is not None:
                 fund_resp = await self.get_pit_fundamentals(
-                    ticker=issuer.ticker, as_of_date=as_of_date, pool=pool
+                    ticker=issuer.ticker, as_of_date=as_of_date, store=active_store
                 )
                 raw_facts = fund_resp.get("facts", [])
                 if isinstance(raw_facts, list):
                     fundamentals = [f for f in raw_facts if isinstance(f, dict)]
 
-                diff_sql = """
-                    SELECT current_accession, prior_accession, form_type,
-                           filed_at_utc, diff_mode, items_json
-                    FROM gold_risk_diffs
-                    WHERE cik = %s AND filed_at_utc <= %s
-                    ORDER BY filed_at_utc DESC
-                    LIMIT 3
-                """
-                async with pool.connection() as conn:
-                    async with conn.cursor(row_factory=dict_row) as cur:
-                        await cur.execute(diff_sql, (issuer.cik, effective_cutoff))
-                        risk_diffs = [dict(r) for r in await cur.fetchall()]
+                risk_diffs = await active_store.get_risk_diffs(
+                    issuer.cik, effective_cutoff, limit=3
+                )
 
             domicile = issuer.domicile_country if issuer else None
             role = issuer.sector_role if issuer else None
-            if self._settings.gemini_api_key:
-                embedder = GeminiEmbedder(self._settings.gemini_api_key)
+            embedder = self._embedder or (
+                GeminiEmbedder(self._settings.gemini_api_key)
+                if self._settings.gemini_api_key
+                else None
+            )
+            if embedder is not None:
                 try:
                     query_embedding = await embedder.embed_query(query)
-                    ret = await hybrid_search_postgres(
-                        pool,
+                    ret = await hybrid_search_store(
+                        active_store,
                         query_text=query,
                         query_embedding=query_embedding,
                         as_of_cutoff=effective_cutoff,
@@ -150,8 +151,8 @@ class CopilotOrchestrator:
                     reranker_skipped = ret.reranker_skipped
                 except (httpx.HTTPError, EmbeddingQuotaExhaustedError) as exc:
                     extra_errors["embedder"] = type(exc).__name__
-                    ret = await fts_only_search_postgres(
-                        pool,
+                    ret = await fts_only_search_store(
+                        active_store,
                         query_text=query,
                         as_of_cutoff=effective_cutoff,
                         cik=issuer.cik if issuer else None,
@@ -162,8 +163,8 @@ class CopilotOrchestrator:
                     candidates = ret.chunks
                     reranker_skipped = True
             else:
-                ret = await fts_only_search_postgres(
-                    pool,
+                ret = await fts_only_search_store(
+                    active_store,
                     query_text=query,
                     as_of_cutoff=effective_cutoff,
                     cik=issuer.cik if issuer else None,
@@ -197,26 +198,16 @@ class CopilotOrchestrator:
         self,
         ticker: str,
         as_of_date: str | None = None,
-        pool: AsyncConnectionPool[Any] | None = None,
+        store: ResearchStore | None = None,
     ) -> dict[str, object]:
         """Return derived adjusted-return shock flags (zero raw OHLCV redistribution)."""
+        active_store = store or self._store
         cutoff = normalize_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
-        issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, pool=pool)
+        issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
         shocks: list[dict[str, object]] = []
-        if pool is not None:
-            sql = """
-                SELECT shock_id, cik, ticker, trade_date, daily_return_adj,
-                       threshold_pct, event_ts_utc
-                FROM gold_shock_events
-                WHERE cik = %s AND event_ts_utc <= %s
-                ORDER BY trade_date DESC
-                LIMIT 25
-            """
-            async with pool.connection() as conn:
-                async with conn.cursor(row_factory=dict_row) as cur:
-                    await cur.execute(sql, (issuer.cik, effective_cutoff))
-                    shocks = [dict(r) for r in await cur.fetchall()]
+        if active_store is not None:
+            shocks = await active_store.get_shocks(issuer.cik, effective_cutoff, limit=25)
         return {
             "cik": issuer.cik,
             "ticker": issuer.ticker,
@@ -229,85 +220,32 @@ class CopilotOrchestrator:
         self,
         ticker_or_cik: str,
         cutoff: datetime,
-        pool: AsyncConnectionPool[Any] | None = None,
+        store: ResearchStore | None = None,
     ) -> UniverseIssuer:
         """Resolve ticker -> CIK via ``gold_company_dim`` SCD2 at cutoff when DB is configured."""
-        if pool is not None:
-            scd2_sql = """
-                SELECT cik, ticker, legal_name, security_type, supply_chain_layer,
-                       xbrl_taxonomy, native_currency
-                FROM gold_company_dim
-                WHERE (UPPER(ticker) = UPPER(%s) OR cik = %s)
-                  AND effective_from <= %s::date
-                  AND (effective_to IS NULL OR %s::date < effective_to)
-                ORDER BY effective_from DESC
-                LIMIT 1
-            """
-            padded = ticker_or_cik.strip().zfill(10)
-            async with pool.connection() as conn:
-                async with conn.cursor(row_factory=dict_row) as cur:
-                    await cur.execute(scd2_sql, (ticker_or_cik.strip(), padded, cutoff, cutoff))
-                    row = await cur.fetchone()
-            if row is not None:
-                return UniverseIssuer(
-                    cik=str(row["cik"]).strip(),
-                    legal_name=str(row["legal_name"]),
-                    ticker=str(row["ticker"]),
-                    security_type=row["security_type"],
-                    supply_chain_layer=str(row["supply_chain_layer"]),
-                    forms=[],
-                    xbrl_taxonomy=row["xbrl_taxonomy"],
-                    native_currency=str(row["native_currency"]),
-                )
+        active_store = store or self._store
+        if active_store is not None:
+            resolved = await active_store.resolve_issuer_at_cutoff(ticker_or_cik, cutoff)
+            if resolved is not None:
+                return resolved
         return self.resolve_issuer(ticker_or_cik)
 
     async def get_pit_fundamentals(
         self,
         ticker: str,
         as_of_date: str | None = None,
-        pool: AsyncConnectionPool[Any] | None = None,
+        store: ResearchStore | None = None,
     ) -> dict[str, object]:
         """Return point-in-time fundamentals from Gold Postgres when configured."""
+        active_store = store or self._store
         cutoff = normalize_as_of_cutoff(as_of_date)
         effective_cutoff = cutoff or datetime.now(tz=UTC)
-        issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, pool=pool)
+        issuer = await self.resolve_issuer_at_cutoff(ticker, effective_cutoff, store=active_store)
 
         facts: list[dict[str, object]] = []
         status = "db_not_configured"
-        if pool is not None:
-            sql = """
-                SELECT DISTINCT ON (cik, canonical_kpi, period_start_date, period_end_date)
-                    cik,
-                    canonical_kpi,
-                    period_start_date,
-                    period_end_date,
-                    accession_number,
-                    form_type,
-                    filed_at_utc,
-                    fiscal_year,
-                    fiscal_period,
-                    native_value,
-                    native_currency,
-                    fx_rate_date,
-                    fx_source,
-                    fx_conversion_method,
-                    usd_value
-                FROM gold_fundamentals_pit
-                WHERE cik = %s
-                  AND filed_at_utc <= %s
-                ORDER BY
-                    cik,
-                    canonical_kpi,
-                    period_start_date,
-                    period_end_date,
-                    filed_at_utc DESC,
-                    accession_number DESC
-            """
-            async with pool.connection() as conn:
-                async with conn.cursor(row_factory=dict_row) as cur:
-                    await cur.execute(sql, (issuer.cik, effective_cutoff))
-                    rows = await cur.fetchall()
-                    facts = [dict(row) for row in rows]
+        if active_store is not None:
+            facts = await active_store.get_pit_fundamentals(issuer.cik, effective_cutoff)
             status = "ok"
 
         return {

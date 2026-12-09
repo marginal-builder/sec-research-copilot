@@ -26,10 +26,10 @@ from sec_research_copilot.contracts.config import (
 )
 from sec_research_copilot.contracts.models import CitationAnswer, RiskDiffReport
 from sec_research_copilot.ingest.tiingo import fetch_tiingo_eod
-from sec_research_copilot.serving.db import create_neon_pool
 from sec_research_copilot.serving.mcp_server import create_mcp_server
 from sec_research_copilot.serving.orchestrator import CopilotOrchestrator, UnknownTickerError
 from sec_research_copilot.serving.ui import render_index_html
+from sec_research_copilot.storage import PostgresResearchStore, ResearchStore, create_neon_pool
 
 
 class QueryRequest(BaseModel):
@@ -81,9 +81,10 @@ def _extract_a2a_text(params: dict[str, Any]) -> str:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application."""
     cfg = settings or Settings()
-    orchestrator = CopilotOrchestrator(settings=cfg)
     flag_counts_by_day: dict[str, int] = {}
     pool = create_neon_pool(cfg)
+    store: ResearchStore | None = PostgresResearchStore(pool) if pool is not None else None
+    orchestrator = CopilotOrchestrator(settings=cfg, store=store)
     mcp = create_mcp_server(orchestrator)
     mcp_http_app = mcp.streamable_http_app(
         streamable_http_path="/",
@@ -121,15 +122,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/readyz")
     async def readyz() -> JSONResponse:
-        if pool is None:
+        if store is None:
             return JSONResponse(
                 status_code=503,
                 content={"status": "unready", "reason": "database_url not configured"},
             )
         try:
-            async with pool.connection() as conn:
-                async with conn.cursor() as cur:
-                    await cur.execute("SELECT 1")
+            await store.ping()
             return JSONResponse(status_code=200, content={"status": "ready"})
         except Exception as exc:
             safe = redact_sensitive_text(str(exc))
@@ -155,7 +154,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 query=payload.query,
                 ticker=payload.ticker,
                 as_of_date=payload.as_of_date,
-                pool=pool,
             )
         except UnknownTickerError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -176,7 +174,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     query=payload.query,
                     ticker=payload.ticker,
                     as_of_date=payload.as_of_date,
-                    pool=pool,
                 )
                 if (
                     result.abstained
@@ -212,7 +209,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, object]:
         try:
             return await orchestrator.get_pit_fundamentals(
-                ticker=ticker, as_of_date=as_of_date, pool=pool
+                ticker=ticker, as_of_date=as_of_date
             )
         except UnknownTickerError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -235,7 +232,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, object]:
         try:
             return await orchestrator.get_shocks(
-                ticker=ticker, as_of_date=as_of_date, pool=pool
+                ticker=ticker, as_of_date=as_of_date
             )
         except UnknownTickerError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -270,28 +267,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Rate-limited (<=15/day) and PII/secret-scrubbed HITL answer flagging."""
         today = date.today()
         day_key = today.isoformat()
-        if pool is not None:
-            async with pool.connection() as conn:
-                async with conn.transaction():
-                    async with conn.cursor() as cur:
-                        await cur.execute(
-                            """
-                            INSERT INTO ops_daily_flags (flag_date, flag_count)
-                            VALUES (%s, 1)
-                            ON CONFLICT (flag_date) DO UPDATE SET
-                                flag_count = ops_daily_flags.flag_count + 1
-                            WHERE ops_daily_flags.flag_count < 15
-                            RETURNING flag_count
-                            """,
-                            (today,),
-                        )
-                        row = await cur.fetchone()
-                        if row is None:
-                            raise HTTPException(
-                                status_code=429,
-                                detail="Daily HITL flag cap (15/day) reached.",
-                            )
-                        new_count = int(row[0])
+        if store is not None:
+            count_or_none = await store.increment_daily_flag(today, max_per_day=15)
+            if count_or_none is None:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Daily HITL flag cap (15/day) reached.",
+                )
+            new_count = count_or_none
         else:
             count = flag_counts_by_day.get(day_key, 0)
             if count >= 15:
@@ -410,7 +393,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 },
             )
 
-        answer = await orchestrator.answer_query(query=text, pool=pool)
+        answer = await orchestrator.answer_query(query=text)
         if method in {"SendStreamingMessage", "message/stream"}:
 
             async def a2a_stream() -> AsyncIterator[str]:
